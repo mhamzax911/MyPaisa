@@ -1,0 +1,52 @@
+name: Publish Release v4.0.0
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Download APK artifact from build run 47175137977
+        uses: actions/download-artifact@v4
+        with:
+          name: My Paisa-debug-apk
+          run-id: 47175137977
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: artifact
+      - name: List artifact and write release notes
+        run: |
+          ls -lh artifact
+          cat > notes.md <<'EOF'
+          MyPaisa v4.0.0
+
+          - PIN salted hash + 5-attempt lock
+          - Validated backup import with pre-restore auto-backup
+          - Transfer counted once with insufficient-funds block
+          - Wallet-first payment methods
+          - Custom categories
+          - Persistent borrow/lend persons with share
+          - Groups
+          - History-stack navigation
+          - Statement export
+          - AI provider dropdown
+          - Supabase sync
+
+          Version bumped to 4.0.0 so it can update over the installed 3.3. Same appId: com.sihfz.mypaisa. Android versionCode 40000, versionName 4.0.0.
+
+          Debug APK: install by allowing unknown sources. Uninstall any differently-signed older MyPaisa first only if Android refuses the update.
+
+          SAFETY WARNING: Take a full backup export from inside the old app FIRST, before installing - the signing key match to the installed app is still unverified, and if Android refuses the update, an uninstall plus backup restore would be needed.
+
+          Gboard/hardware-back/live-API behaviour still not phone-tested.
+          EOF
+          cat notes.md
+      - name: Create Release v4.0.0
+        run: |
+          APK=$(ls artifact/*.apk | head -n 1)
+          echo "APK=$APK"
+          ls -lh "$APK"
+          gh release create v4.0.0 --title "MyPaisa v4.0.0" --target main --notes-file notes.md "$APK"
