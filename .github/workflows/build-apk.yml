@@ -14,6 +14,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Sync lockfile version
+        run: |
+          node -e "const fs=require('fs'); const p=JSON.parse(fs.readFileSync('package.json','utf8')); const l=JSON.parse(fs.readFileSync('package-lock.json','utf8')); l.version=p.version; if(l.packages&&l.packages['']) l.packages[''].version=p.version; fs.writeFileSync('package-lock.json', JSON.stringify(l,null,2)+'\n');"
+
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
@@ -72,6 +76,13 @@ jobs:
         run: |
           npx cap sync
           node scripts/apply-android-assets.mjs
+
+      - name: Set Android version 4.0.0
+        run: |
+          sed -i 's/^        versionCode .*/        versionCode 40000/' android/app/build.gradle
+          sed -i 's/^        versionName .*/        versionName "4.0.0"/' android/app/build.gradle
+          grep -n -E "versionCode|versionName" android/app/build.gradle
+          grep -n "applicationId" android/app/build.gradle
 
       - name: Build debug APK
         run: |
