@@ -71,6 +71,12 @@ export interface Transaction {
   walletDeltaApplied?: boolean;
   /** True when the user ticked "affect wallet" for a borrow/lend/savings record. */
   affectsWallet?: boolean;
+  /**
+   * v4.1: false hides this record from History/Transactions lists (and,
+   * via its linked entry/expense, from timelines) WITHOUT changing totals
+   * or reversing any wallet move. Undefined = shown (all pre-v4.1 records).
+   */
+  includeInHistory?: boolean;
   /** Goal id / person id / group id this record is linked to, if any. */
   relatedId?: string;
   /** Person-entry id this record was created for (wallet-linked borrow/lend). */
@@ -215,6 +221,12 @@ export interface BorrowLendPersonEntry {
   walletDelta?: number;
   /** Transaction id of the linked wallet record, when wallet-affected. */
   linkedTransactionId?: string;
+  /**
+   * v4.1: false hides this entry from the person's timeline (and hides
+   * its linked history record). Totals and person net are unchanged.
+   * Undefined = shown (all pre-v4.1 entries).
+   */
+  includeInHistory?: boolean;
 }
 
 export interface BorrowLendPerson {
@@ -246,6 +258,12 @@ export interface GroupExpense {
   walletDelta?: number;
   linkedTransactionId?: string;
   notes?: string;
+  /**
+   * v4.1: false hides this expense from the group's expense list (and
+   * hides its linked history record). Group totals/balances unchanged.
+   * Undefined = shown (all pre-v4.1 expenses).
+   */
+  includeInHistory?: boolean;
 }
 
 /**

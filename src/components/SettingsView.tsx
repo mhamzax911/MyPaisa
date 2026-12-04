@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useFinancials } from '../state/FinancialContext';
 import {
   Settings,
@@ -70,7 +70,18 @@ import {
   backupFilename,
   canShareFiles,
   daysSince,
+  recordDeviceBackup,
+  listDeviceBackups,
+  readDeviceBackup,
+  deleteDeviceBackup,
+  type DeviceBackup,
 } from '../lib/backup';
+import {
+  BackupPasswordError,
+  decodeBackup,
+  describeBackupFile,
+  encodeBackup,
+} from '../lib/backupCrypto';
 
 const CURRENCIES = [
   { code: 'PKR', symbol: 'Rs', name: 'Pakistani Rupee (Rs)' },
@@ -126,6 +137,26 @@ export const SettingsView: React.FC = () => {
   const [renameSubDraft, setRenameSubDraft] = useState('');
   const [reassignDraft, setReassignDraft] = useState('');
   const fileRef = useRef<HTMLInputElement>(null);
+  /** Optional password applied to new file backups. Never stored. */
+  const [backupPassword, setBackupPassword] = useState('');
+  /** Password typed to open a protected file during a restore. */
+  const [restorePassword, setRestorePassword] = useState('');
+  /** Raw text of the file waiting to be restored, if it needs a password. */
+  const [pendingRestore, setPendingRestore] = useState<{ text: string; label: string } | null>(null);
+  /** Backups this build wrote, kept on the device for one-tap restore. */
+  const [deviceBackups, setDeviceBackups] = useState<DeviceBackup[]>([]);
+  const [pasteOpen, setPasteOpen] = useState(false);
+  const [pastedBackup, setPastedBackup] = useState('');
+
+  const refreshDeviceBackups = useCallback(() => {
+    void listDeviceBackups()
+      .then(setDeviceBackups)
+      .catch(() => setDeviceBackups([]));
+  }, []);
+
+  useEffect(() => {
+    refreshDeviceBackups();
+  }, [refreshDeviceBackups]);
 
   /* ------------------------- AI providers (P3) -------------------------- */
   const [aiProviderDraft, setAiProviderDraft] = useState<AiProviderId>(userProfile.aiProvider ?? 'gemini');
@@ -293,8 +324,14 @@ export const SettingsView: React.FC = () => {
         return;
       }
       // download: safety copy first, then restore the remote snapshot.
+      // The snapshot may be an encrypted envelope — decode it first.
       await downloadPreRestoreBackup();
-      const res = importBackup(dl.remote.json);
+      const decoded = await decodeSnapshot(dl.remote.json);
+      if (!decoded.ok) {
+        say('error', decoded.message);
+        return;
+      }
+      const res = importBackup(decoded.json);
       if (res.ok) {
         // Mark this snapshot as the synced baseline: hash the STRIPPED
         // remote snapshot, matching how uploadSnapshot records hashes.
@@ -351,14 +388,96 @@ export const SettingsView: React.FC = () => {
 
   const markBackedUp = () => updateProfile({ lastBackupAt: new Date().toISOString() });
 
+  /**
+   * Decode a backup string that arrived without a password prompt (a
+   * Supabase/Drive snapshot). Plain JSON passes through unchanged; an
+   * unprotected encrypted envelope is decrypted with the app key. A
+   * password-protected file cannot be opened here — the user restores it
+   * through the file/paste restore below, where the password can be typed.
+   */
+  const decodeSnapshot = async (
+    text: string
+  ): Promise<{ ok: true; json: string } | { ok: false; message: string }> => {
+    try {
+      return { ok: true, json: await decodeBackup(text) };
+    } catch (e) {
+      if (e instanceof BackupPasswordError) {
+        return {
+          ok: false,
+          message:
+            'That backup is password-protected. Restore it from Settings > Restore Backup (or paste its contents there) and enter the backup password when asked.',
+        };
+      }
+      return { ok: false, message: `Could not open that backup: ${String(e)}` };
+    }
+  };
+
+  /**
+   * The single path every file/paste/device restore goes through, whatever
+   * the file came from. Decrypts first, then imports; a password problem is
+   * reported as one rather than as "this file is not a backup". The
+   * pre-restore safety copy is always taken first (plain JSON, so it can be
+   * opened anywhere), exactly as before.
+   */
+  const restoreFrom = async (text: string, label: string, password?: string) => {
+    setBusy('import');
+    try {
+      let json: string;
+      try {
+        json = await decodeBackup(text, password);
+      } catch (e) {
+        if (e instanceof BackupPasswordError) {
+          setPendingRestore({ text, label });
+          setRestorePassword('');
+          say('warn', `${e.message} Enter the backup password below to continue.`);
+          return;
+        }
+        say('error', `Could not open that file: ${String(e)}`);
+        return;
+      }
+      const preBackedUp = await downloadPreRestoreBackup();
+      const result = importBackup(json);
+      if (result.ok) {
+        setPendingRestore(null);
+        setRestorePassword('');
+        setPasteOpen(false);
+        setPastedBackup('');
+      }
+      say(
+        result.ok ? (preBackedUp ? 'ok' : 'warn') : 'error',
+        preBackedUp
+          ? `${result.message} (${label})`
+          : `A safety copy of your current data could not be saved. ${result.message}`
+      );
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleRestoreFromDevice = async (name: string) => {
+    try {
+      const text = await readDeviceBackup(name);
+      await restoreFrom(text, name);
+    } catch (err) {
+      say('error', `Could not read ${name}: ${String(err)}`);
+    }
+  };
+
   /* -------------------------------- actions ------------------------------- */
 
   const handleDownload = async () => {
     setBusy('download');
     try {
       const json = await exportBackup();
-      const res = downloadBackup(json);
-      if (res.ok) markBackedUp();
+      // New file backups are encrypted (app key, or the password above).
+      // The restore path decrypts them; plain older backups still restore.
+      const fileText = await encodeBackup(json, backupPassword);
+      const res = downloadBackup(fileText);
+      if (res.ok) {
+        markBackedUp();
+        await recordDeviceBackup(fileText);
+        refreshDeviceBackups();
+      }
       say(res.ok ? 'ok' : 'error', res.message);
     } finally {
       setBusy(null);
@@ -369,8 +488,13 @@ export const SettingsView: React.FC = () => {
     setBusy('share');
     try {
       const json = await exportBackup();
-      const res = await shareBackup(json);
-      if (res.ok) markBackedUp();
+      const fileText = await encodeBackup(json, backupPassword);
+      const res = await shareBackup(fileText);
+      if (res.ok) {
+        markBackedUp();
+        await recordDeviceBackup(fileText);
+        refreshDeviceBackups();
+      }
       say(res.ok ? 'ok' : 'warn', res.message);
     } finally {
       setBusy(null);
@@ -391,9 +515,12 @@ export const SettingsView: React.FC = () => {
         return;
       }
 
-      const res = await emailBackup(json, address, backupFilename());
+      const fileText = await encodeBackup(json, backupPassword);
+      const res = await emailBackup(fileText, address, backupFilename());
       if (res.ok) {
         updateProfile({ syncEmail: address, lastBackupAt: new Date().toISOString() });
+        await recordDeviceBackup(fileText);
+        refreshDeviceBackups();
       }
       say(res.ok ? 'ok' : 'error', res.message);
     } finally {
@@ -415,31 +542,24 @@ export const SettingsView: React.FC = () => {
 
   const handleImportFile = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    // Reset immediately so picking the same file twice still fires a change.
+    e.target.value = '';
     if (!file) return;
 
     const reader = new FileReader();
     reader.onerror = () => say('error', 'Could not read that file.');
-    reader.onload = async (event) => {
+    reader.onload = (event) => {
       const content = event.target?.result;
-      if (typeof content !== 'string') {
-        say('error', 'That file could not be read as text.');
+      if (typeof content !== 'string' || content.trim() === '') {
+        say(
+          'error',
+          'That file came back empty. If it was saved by an older version, re-export it and try again.'
+        );
         return;
       }
-      // Pre-restore auto-backup: save what is on the device NOW before
-      // the file below overwrites it. A restore is never silent data loss.
-      const preBackedUp = await downloadPreRestoreBackup();
-      const result = importBackup(content);
-      say(
-        result.ok ? (preBackedUp ? 'ok' : 'warn') : 'error',
-        preBackedUp
-          ? result.message
-          : `A safety copy of your current data could not be saved. ${result.message}`
-      );
+      void restoreFrom(content, file.name);
     };
     reader.readAsText(file);
-
-    // Allow re-selecting the same file (the old version silently ignored it).
-    e.target.value = '';
   };
 
   const handleReset = async () => {
@@ -645,7 +765,145 @@ export const SettingsView: React.FC = () => {
             <Upload className="h-4 w-4 text-amber-400" />
             Restore Backup
           </button>
-          <input ref={fileRef} type="file" accept=".json,application/json" onChange={handleImportFile} className="hidden" />
+          <input ref={fileRef} type="file" accept=".json,.bin,application/json,text/plain" onChange={handleImportFile} className="hidden" />
+        </div>
+
+        <label className={`mb-1 mt-4 block text-xs font-semibold ${sub}`}>Backup password (optional, for new file backups)</label>
+        <input autoComplete="off" autoCapitalize="none" spellCheck={false}
+          type="password"
+          value={backupPassword}
+          onChange={(e) => setBackupPassword(e.target.value)}
+          placeholder="Leave empty to use the app key"
+          className={`w-full rounded-xl border px-3.5 py-2.5 text-xs outline-none transition-colors ${field}`}
+        />
+        <p className={`mt-1 text-[11px] leading-relaxed ${sub}`}>
+          New file backups are encrypted. With no password they open with the app key — any copy
+          of My Paisa can open them. Set a password only if the file will leave your devices, and
+          write it down: nobody, including this app, can recover it. The password is never stored.
+        </p>
+
+        {pendingRestore && (
+          <div className={`mt-4 rounded-2xl border border-amber-500/40 bg-amber-500/10 p-4 ${isDark ? '' : ''}`}>
+            <p className={`text-xs font-bold ${heading}`}>This backup is password-protected ({pendingRestore.label})</p>
+            <p className={`mt-1 text-[11px] leading-relaxed ${sub}`}>Enter the backup password to continue. It is used only on this device to open the file.</p>
+            <div className="mt-3 flex flex-col gap-2 sm:flex-row">
+              <input autoComplete="off" autoCapitalize="none" spellCheck={false}
+                type="password"
+                value={restorePassword}
+                onChange={(e) => setRestorePassword(e.target.value)}
+                placeholder="Backup password"
+                className={`min-w-0 flex-1 rounded-xl border px-3.5 py-2.5 text-xs outline-none transition-colors ${field}`}
+              />
+              <button
+                type="button"
+                disabled={busy !== null || restorePassword.length === 0}
+                onClick={() => void restoreFrom(pendingRestore.text, pendingRestore.label, restorePassword)}
+                className="rounded-xl bg-emerald-500 px-4 py-2.5 text-xs font-bold text-black disabled:opacity-50"
+              >
+                Unlock &amp; restore
+              </button>
+              <button
+                type="button"
+                onClick={() => { setPendingRestore(null); setRestorePassword(''); }}
+                className={`rounded-xl border px-4 py-2.5 text-xs font-bold ${softBtn}`}
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        )}
+
+        <div className="mt-5">
+          <div className="mb-2 flex items-center justify-between">
+            <h4 className={`text-xs font-bold ${heading}`}>Backups on this phone</h4>
+            <button
+              type="button"
+              onClick={refreshDeviceBackups}
+              className={`rounded-xl border px-3 py-1.5 text-[11px] font-bold ${softBtn}`}
+            >
+              Refresh
+            </button>
+          </div>
+          <p className={`mb-2 text-[11px] leading-relaxed ${sub}`}>
+            Backups written by this version of the app, kept on the device so restoring skips the
+            file picker. Files saved by older versions are restored with Restore Backup above.
+          </p>
+          {deviceBackups.length === 0 ? (
+            <p className={`text-[11px] ${sub}`}>No backups on this phone yet. Download, share or email a backup and it will appear here.</p>
+          ) : (
+            <ul className="space-y-2">
+              {deviceBackups.map((file) => (
+                <li key={file.name} className={`flex min-w-0 items-center gap-2 rounded-xl border p-3 ${inset}`}>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-xs font-semibold">{file.name}</span>
+                    <span className={`block text-[11px] ${sub}`}>{(file.size / 1024).toFixed(1)} KB · {new Date(file.createdAt).toLocaleString()}</span>
+                  </span>
+                  <button
+                    type="button"
+                    disabled={busy !== null}
+                    onClick={() => void handleRestoreFromDevice(file.name)}
+                    className="shrink-0 rounded-xl bg-emerald-500 px-3 py-2 text-[11px] font-bold text-black disabled:opacity-50"
+                  >
+                    Restore
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => { void deleteDeviceBackup(file.name).then(refreshDeviceBackups); }}
+                    className={`shrink-0 rounded-xl border px-3 py-2 text-[11px] font-bold ${softBtn}`}
+                  >
+                    Delete
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+
+        <div className="mt-5">
+          <button
+            type="button"
+            onClick={() => setPasteOpen((v) => !v)}
+            className={`rounded-xl border px-4 py-2.5 text-xs font-bold ${softBtn}`}
+          >
+            {pasteOpen ? 'Hide paste restore' : 'Paste backup contents'}
+          </button>
+          {pasteOpen && (
+            <div className="mt-3">
+              <p className={`mb-2 text-[11px] leading-relaxed ${sub}`}>
+                Last resort when no file can be picked: paste the whole contents of a backup file
+                here. Nothing leaves this device.
+              </p>
+              <textarea
+                value={pastedBackup}
+                onChange={(e) => setPastedBackup(e.target.value)}
+                placeholder="Paste the backup file contents here…"
+                rows={6}
+                spellCheck={false}
+                autoCapitalize="none"
+                className={`w-full rounded-xl border px-3.5 py-2.5 font-mono text-[11px] outline-none transition-colors ${field}`}
+              />
+              {pastedBackup.trim() && (
+                <p className={`mt-1 text-[11px] ${sub}`}>{describeBackupFile(pastedBackup.trim())}</p>
+              )}
+              <div className="mt-2 flex gap-2">
+                <button
+                  type="button"
+                  disabled={busy !== null || pastedBackup.trim() === ''}
+                  onClick={() => void restoreFrom(pastedBackup.trim(), 'pasted backup')}
+                  className="rounded-xl bg-emerald-500 px-4 py-2.5 text-xs font-bold text-black disabled:opacity-50"
+                >
+                  Restore pasted backup
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPastedBackup('')}
+                  className={`rounded-xl border px-4 py-2.5 text-xs font-bold ${softBtn}`}
+                >
+                  Clear
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       </div>
 
@@ -893,7 +1151,13 @@ export const SettingsView: React.FC = () => {
                 onClick={async () => {
                   setSbBusy('conflict-theirs');
                   await downloadPreRestoreBackup();
-                  const res = importBackup(sbConflict.json);
+                  const decodedConflict = await decodeSnapshot(sbConflict.json);
+                  if (!decodedConflict.ok) {
+                    say('error', decodedConflict.message);
+                    setSbBusy(null);
+                    return;
+                  }
+                  const res = importBackup(decodedConflict.json);
                   if (res.ok) {
                     setSyncMeta({
                       lastSyncAt: sbConflict.updatedAt,
@@ -1002,8 +1266,13 @@ export const SettingsView: React.FC = () => {
                       const r = await driveDownload();
                       if (r.json) {
                         await downloadPreRestoreBackup();
-                        const res = importBackup(r.json);
-                        say(res.ok ? 'ok' : 'error', res.message);
+                        const decodedDrive = await decodeSnapshot(r.json);
+                        if (!decodedDrive.ok) {
+                          say('error', decodedDrive.message);
+                        } else {
+                          const res = importBackup(decodedDrive.json);
+                          say(res.ok ? 'ok' : 'error', res.message);
+                        }
                       } else {
                         if (/expired/i.test(r.message)) setGoogleOn(false);
                         say('error', r.message);

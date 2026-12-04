@@ -1,5 +1,6 @@
 import React from 'react';
 import { useFinancials } from '../state/FinancialContext';
+import { APP_VERSION } from '../lib/version';
 import { Logo } from './Logo';
 import {
   Sun,
@@ -63,7 +64,7 @@ export const Navbar: React.FC = () => {
                 My Paisa
               </span>
               <span className="hidden xs:inline-block rounded-full bg-emerald-500/10 px-1.5 py-0.5 text-[9px] font-mono font-bold text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">
-                v3.1
+                v{APP_VERSION}
               </span>
             </div>
             <p className="hidden sm:block text-[10px] text-zinc-500 font-medium tracking-wide uppercase">
@@ -125,7 +126,7 @@ export const Navbar: React.FC = () => {
                 <User className="h-3.5 w-3.5" />
               </span>
             )}
-            <span className="hidden lg:inline text-xs truncate max-w-[90px]">@{userProfile.username || 'user'}</span>
+            <span className="hidden lg:inline min-w-0 text-xs truncate max-w-[140px]">@{userProfile.username || 'user'}</span>
           </button>
 
           {/* Ask AI quick pill button */}

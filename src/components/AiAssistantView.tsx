@@ -121,7 +121,7 @@ export const AiAssistantView: React.FC = () => {
         <div className="mt-4 grid grid-cols-3 gap-2.5">
           <div className="mp-inset p-3">
             <span className="block text-[11px] font-semibold uppercase mp-text-3">Balance</span>
-            <span className="mp-num truncate text-sm font-bold">{cur}{netWorth.toLocaleString()}</span>
+            <span className="mp-num block truncate text-sm font-bold">{cur}{netWorth.toLocaleString()}</span>
           </div>
           <div className="mp-inset p-3">
             <span className="block text-[11px] font-semibold uppercase mp-text-3">Saved</span>
@@ -159,14 +159,14 @@ export const AiAssistantView: React.FC = () => {
             <TrendingUp className="h-4 w-4 shrink-0 text-emerald-400" />
             <div className="min-w-0">
               <span className="block text-[11px] mp-text-3">In</span>
-              <span className="mp-num truncate text-xs font-bold">{cur}{monthlyIncome.toLocaleString()}</span>
+              <span className="mp-num block truncate text-xs font-bold">{cur}{monthlyIncome.toLocaleString()}</span>
             </div>
           </div>
           <div className="mp-inset flex items-center gap-2 p-3">
             <TrendingDown className="h-4 w-4 shrink-0 text-rose-400" />
             <div className="min-w-0">
               <span className="block text-[11px] mp-text-3">Out</span>
-              <span className="mp-num truncate text-xs font-bold">{cur}{monthlyExpense.toLocaleString()}</span>
+              <span className="mp-num block truncate text-xs font-bold">{cur}{monthlyExpense.toLocaleString()}</span>
             </div>
           </div>
         </div>

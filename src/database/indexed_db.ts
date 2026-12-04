@@ -998,6 +998,16 @@ export class StorageEngine {
     // so seed categories, default payment methods, and migrate legacy
     // borrow/lend items into persons — with NO balance change (migration
     // entries are ledger-only) and no secrets (already stripped above).
+    // v4.1: restoring real records (or a profile) means account setup is
+    // done — never reopen the first-run account wizard over restored
+    // accounts. Fresh setup without a PIN is unaffected: this only runs
+    // on import.
+    const restoredProfile = profileToSave
+      ? { ...DEFAULT_PROFILE, ...profileToSave }
+      : preserveLocalSecrets
+      ? { ...DEFAULT_PROFILE, ...(this.currentProfileSync() ?? {}) }
+      : { ...DEFAULT_PROFILE };
+    if (restored > 0 || data.userProfile) restoredProfile.hasCompletedAccountSetup = true;
     const toSave = {
       transactions: normalizeTransactions(data.transactions),
       budgets: data.budgets,
@@ -1011,11 +1021,7 @@ export class StorageEngine {
       categories: data.categories.length > 0 ? data.categories : seedCategories(),
       borrowLendPersons: ensurePersons(data.borrowLendPersons, data.borrowLend),
       borrowLendGroups: data.borrowLendGroups,
-      userProfile: profileToSave
-        ? { ...DEFAULT_PROFILE, ...profileToSave }
-        : preserveLocalSecrets
-        ? { ...DEFAULT_PROFILE, ...(this.currentProfileSync() ?? {}) }
-        : { ...DEFAULT_PROFILE },
+      userProfile: restoredProfile,
     };
     this.saveAll(toSave);
     this.writeMeta(true);

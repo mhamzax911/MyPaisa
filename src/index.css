@@ -118,6 +118,23 @@ h1, h2, h3, h4, p, span, div, button, label {
    ========================================================================== */
 .flex > *, .inline-flex > *, .grid > * { min-width: 0; }
 
+/* v4.1: the same floor for responsive flex/grid containers. Tailwind's
+   `sm:flex` / `md:grid` utilities compile to escaped class names that
+   the plain `.flex`/`.grid` selectors above do NOT match, so children
+   of a container that only becomes flex/grid at a breakpoint could
+   still be squeezed to a single character. */
+.sm\:flex > *, .md\:flex > *, .lg\:flex > *, .xl\:flex > *,
+.sm\:grid > *, .md\:grid > *, .lg\:grid > *, .xl\:grid > * { min-width: 0; }
+
+/* v4.1: a truncated/clamped element must never be the thing squeezed
+   to one character wide. The container's min-width: 0 lets the
+   ellipsis/clamp take effect at a sane width; these rules keep the
+   element itself from collapsing below its own ellipsis. Truncate
+   only ever applies to a block-level box — an inline span silently
+   ignores it and overflows instead (fixed per-component by adding
+   `block` where a span carried `truncate`). */
+.truncate, .mp-clamp-1, .mp-clamp-2 { min-width: 0; max-width: 100%; }
+
 /* Inputs below 16px make Android and iOS zoom the viewport on focus, which is
    the "layout jumps when I start typing" / "screen zooms in when I tap a
    field" problem. 16px is the floor. */

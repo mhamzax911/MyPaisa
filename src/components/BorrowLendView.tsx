@@ -18,6 +18,8 @@ import { useFinancials } from '../state/FinancialContext';
 import { BorrowLendPerson, BorrowLendPersonEntry } from '../types';
 import { equalSplit, greedySettlement, groupMemberBalances, isSettled, personNet, round2 } from '../lib/money';
 import { shareText } from '../lib/share';
+import { isIncludedInHistory } from '../lib/history';
+import { useModalBack } from '../lib/modalStack';
 
 const fmtDate = (iso: string) =>
   new Date(iso).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
@@ -44,6 +46,8 @@ function WalletPicker({
   walletId,
   setWalletId,
   cur,
+  includeInHistory,
+  setIncludeInHistory,
 }: {
   accounts: { id: string; name: string; balance: number }[];
   affectsWallet: boolean;
@@ -51,12 +55,20 @@ function WalletPicker({
   walletId: string;
   setWalletId: (v: string) => void;
   cur: string;
+  includeInHistory?: boolean;
+  setIncludeInHistory?: (v: boolean) => void;
 }) {
   const wallet = accounts.find((a) => a.id === walletId);
   return (
     <div className="flex flex-col gap-2">
+      {setIncludeInHistory && (
+        <label className="flex items-center gap-2 text-xs font-semibold mp-text-2">
+          <input type="checkbox" checked={includeInHistory ?? true} onChange={(e) => setIncludeInHistory(e.target.checked)} className="h-4 w-4 rounded" />
+          Add to history (off hides this record from timelines and History — totals stay the same)
+        </label>
+      )}
       <label className="flex items-center gap-2 text-xs font-semibold mp-text-2">
-        <input type="checkbox" checked={affectsWallet} onChange={(e) => setAffectsWallet(e.target.checked)} className="rounded" />
+        <input type="checkbox" checked={affectsWallet} onChange={(e) => setAffectsWallet(e.target.checked)} className="h-4 w-4 rounded" />
         Affect a wallet (move money in/out of a wallet)
       </label>
       {affectsWallet && (
@@ -115,8 +127,10 @@ export const BorrowLendView: React.FC = () => {
   const [dateInput, setDateInput] = useState(new Date().toISOString().split('T')[0]);
   const [error, setError] = useState('');
   const [info, setInfo] = useState('');
-  const [affectsWallet, setAffectsWallet] = useState(false);
+  // v4.1: both record flags default ON (wallet default was OFF in v3.2).
+  const [affectsWallet, setAffectsWallet] = useState(true);
   const [walletId, setWalletId] = useState('');
+  const [entryIncludeInHistory, setEntryIncludeInHistory] = useState(true);
 
   const [personName, setPersonName] = useState('');
   const [newKind, setNewKind] = useState<'lent' | 'borrowed'>('lent');
@@ -129,6 +143,9 @@ export const BorrowLendView: React.FC = () => {
   const [editNotes, setEditNotes] = useState('');
   const [editDate, setEditDate] = useState('');
   const [editKind, setEditKind] = useState<BorrowLendPersonEntry['kind']>('lent');
+  const [editIncludeInHistory, setEditIncludeInHistory] = useState(true);
+  const [editAffectsWallet, setEditAffectsWallet] = useState(false);
+  const [editWalletId, setEditWalletId] = useState('');
   const [selectedEntries, setSelectedEntries] = useState<Set<string>>(new Set());
   const [shareMsg, setShareMsg] = useState('');
   const [editingPerson, setEditingPerson] = useState(false);
@@ -150,13 +167,29 @@ export const BorrowLendView: React.FC = () => {
     [borrowLendPersons]
   );
 
+  // Person-detail totals are computed over ALL entries (history flag
+  // never changes totals); only the rendered timeline is filtered.
+  const personSummary = useMemo(() => {
+    if (!activePerson) return null;
+    const visibleEntries = activePerson.entries.filter((e) => isIncludedInHistory(e));
+    return {
+      visibleEntries,
+      hiddenCount: activePerson.entries.length - visibleEntries.length,
+      lentTotal: activePerson.entries.filter((e) => e.kind === 'lent').reduce((s, e) => s + e.amount, 0),
+      borrowedTotal: activePerson.entries.filter((e) => e.kind === 'borrowed').reduce((s, e) => s + e.amount, 0),
+      paidTotal: activePerson.entries.filter((e) => e.kind === 'repayment').reduce((s, e) => s + e.amount, 0),
+      waivedTotal: activePerson.entries.filter((e) => e.kind === 'waived').reduce((s, e) => s + e.amount, 0),
+    };
+  }, [activePerson]);
+
   const closeAction = () => {
     setAction(null);
     setAmountInput('');
     setNoteInput('');
     setError('');
     setInfo('');
-    setAffectsWallet(false);
+    setAffectsWallet(true);
+    setEntryIncludeInHistory(true);
   };
 
   const submitAction = (e: React.FormEvent) => {
@@ -177,6 +210,7 @@ export const BorrowLendView: React.FC = () => {
       date: dateInput,
       affectsWallet,
       walletId: affectsWallet ? walletId : undefined,
+      includeInHistory: entryIncludeInHistory,
     });
     if (!res.ok) {
       setError(res.message);
@@ -208,6 +242,7 @@ export const BorrowLendView: React.FC = () => {
       phone: phone.trim(),
       affectsWallet,
       walletId: affectsWallet ? walletId : undefined,
+      includeInHistory: entryIncludeInHistory,
     });
     if (!res.ok) {
       setError(res.message);
@@ -217,7 +252,8 @@ export const BorrowLendView: React.FC = () => {
     setTotalAmount('');
     setPhone('');
     setNotes('');
-    setAffectsWallet(false);
+    setAffectsWallet(true);
+    setEntryIncludeInHistory(true);
     setIsAdding(false);
     if (res.personId) setOpenPersonId(res.personId);
   };
@@ -276,11 +312,15 @@ export const BorrowLendView: React.FC = () => {
   const [expDate, setExpDate] = useState(new Date().toISOString().split('T')[0]);
   const [expSplits, setExpSplits] = useState<{ personId: string; amount: number; paid: number }[]>([]);
   const [expIncluded, setExpIncluded] = useState<Set<string>>(new Set());
-  const [expAffectsWallet, setExpAffectsWallet] = useState(false);
+  const [expAffectsWallet, setExpAffectsWallet] = useState(true);
   const [expWalletId, setExpWalletId] = useState('');
+  const [expIncludeInHistory, setExpIncludeInHistory] = useState(true);
   const [editingExpenseId, setEditingExpenseId] = useState<string | null>(null);
   const [selectedExpenses, setSelectedExpenses] = useState<Set<string>>(new Set());
   const [expMsg, setExpMsg] = useState('');
+  const [groupMemberFilter, setGroupMemberFilter] = useState<string | null>(null);
+  const [showDailySettlement, setShowDailySettlement] = useState(false);
+  const [groupShareMsg, setGroupShareMsg] = useState('');
 
   const activeGroup = useMemo(
     () => borrowLendGroups.find((g) => g.id === openGroupId) ?? null,
@@ -292,6 +332,83 @@ export const BorrowLendView: React.FC = () => {
     return p ? p.name : 'Removed member';
   };
 
+  // v4.1 group summary — memoised over the active group only. Totals,
+  // paid/share/balances and settlement are computed over VISIBLE
+  // expenses for display, but the underlying group totals never change
+  // when a record is hidden: hiding is display-only (see history.ts).
+  // The member filter below filters the expense LIST only, never this
+  // summary or the settlement.
+  const groupSummary = useMemo(() => {
+    if (!activeGroup) return null;
+    const visibleExpenses = activeGroup.expenses.filter((x) => isIncludedInHistory(x));
+    const allSplits = visibleExpenses.flatMap((x) => x.splits);
+    const balances = groupMemberBalances(allSplits);
+    const memberIds = new Set<string>([...activeGroup.memberIds, ...balances.map((b) => b.personId)]);
+    const perPerson = [...memberIds].map((id) => {
+      const paid = round2(allSplits.filter((s) => s.personId === id).reduce((s, x) => s + x.paid, 0));
+      const share = round2(allSplits.filter((s) => s.personId === id).reduce((s, x) => s + x.amount, 0));
+      return { id, name: personNameOf(id), paid, share, balance: round2(share - paid) };
+    });
+    const groupTotal = round2(visibleExpenses.reduce((s, x) => s + x.totalAmount, 0));
+    return {
+      visibleExpenses,
+      hiddenCount: activeGroup.expenses.length - visibleExpenses.length,
+      groupTotal,
+      equalShare: activeGroup.memberIds.length > 0 ? round2(groupTotal / activeGroup.memberIds.length) : 0,
+      perPerson,
+      balances,
+      settlements: greedySettlement(balances),
+    };
+    // personNameOf reads borrowLendPersons; include it via the persons dep.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeGroup, borrowLendPersons]);
+
+  // Member-filtered expense list (group detail). An expense matches a
+  // member when they are the payer or hold any split in it.
+  const filteredGroupExpenses = useMemo(() => {
+    if (!activeGroup || !groupSummary) return [];
+    return groupSummary.visibleExpenses.filter((x) => {
+      if (!groupMemberFilter) return true;
+      return x.payerPersonId === groupMemberFilter || x.splits.some((s) => s.personId === groupMemberFilter);
+    });
+  }, [activeGroup, groupSummary, groupMemberFilter]);
+
+  // Daily records: per-day totals (date, per-person amounts) in date
+  // order, with a running total. Only mode:'daily' expenses count.
+  const dailyTotals = useMemo(() => {
+    if (!groupSummary) return [];
+    const byDay = new Map<string, { date: string; total: number; perPerson: Map<string, number>; count: number }>();
+    const sorted = [...groupSummary.visibleExpenses]
+      .filter((x) => x.mode === 'daily')
+      .sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
+    for (const x of sorted) {
+      const key = new Date(x.date).toISOString().split('T')[0];
+      let day = byDay.get(key);
+      if (!day) {
+        day = { date: key, total: 0, perPerson: new Map(), count: 0 };
+        byDay.set(key, day);
+      }
+      day.total = round2(day.total + x.totalAmount);
+      day.count += 1;
+      for (const s of x.splits) {
+        day.perPerson.set(s.personId, round2((day.perPerson.get(s.personId) ?? 0) + s.amount));
+      }
+    }
+    let running = 0;
+    return [...byDay.values()].map((d) => {
+      running = round2(running + d.total);
+      return { ...d, runningTotal: running, perPerson: [...d.perPerson.entries()].map(([id, amount]) => ({ id, amount })) };
+    });
+  }, [groupSummary]);
+
+  // Daily-only settlement, computed on demand (only when the user
+  // opens it) from the daily expenses' splits.
+  const dailySettlement = useMemo(() => {
+    if (!showDailySettlement || !groupSummary) return null;
+    const dailySplits = groupSummary.visibleExpenses.filter((x) => x.mode === 'daily').flatMap((x) => x.splits);
+    return greedySettlement(groupMemberBalances(dailySplits));
+  }, [showDailySettlement, groupSummary]);
+
   const openExpenseForm = (groupId: string) => {
     const g = borrowLendGroups.find((x) => x.id === groupId);
     if (!g) return;
@@ -301,7 +418,9 @@ export const BorrowLendView: React.FC = () => {
     setExpTotal('');
     setExpDesc('');
     setExpMode('equal');
-    setExpAffectsWallet(false);
+    setExpAffectsWallet(true);
+    setExpIncludeInHistory(true);
+    setExpWalletId(accounts[0]?.id ?? '');
     setExpMsg('');
     setEditingExpenseId(null);
   };
@@ -335,6 +454,9 @@ export const BorrowLendView: React.FC = () => {
         mode: expMode,
         splits,
         date: expDate,
+        affectsWallet: expAffectsWallet,
+        walletId: expAffectsWallet ? expWalletId : undefined,
+        includeInHistory: expIncludeInHistory,
       });
       setExpMsg(res.message);
       if (res.ok) {
@@ -354,13 +476,27 @@ export const BorrowLendView: React.FC = () => {
       date: expDate,
       affectsWallet: expAffectsWallet,
       walletId: expAffectsWallet ? expWalletId : undefined,
+      includeInHistory: expIncludeInHistory,
     });
     setExpMsg(res.message);
     if (res.ok) {
       setExpDesc('');
       setExpTotal('');
-      setExpAffectsWallet(false);
+      setExpAffectsWallet(true);
+      setExpIncludeInHistory(true);
     }
+  };
+
+  // Daily/equal helper: the payer actually paid the whole expense, so
+  // their "Paid" equals the expense total. Without it every member
+  // (including the payer) shows as owing their share.
+  const markPayerPaidInFull = () => {
+    const total =
+      expMode === 'daily'
+        ? round2(expSplits.filter((s) => expIncluded.has(s.personId)).reduce((s, x) => s + x.amount, 0))
+        : round2(parseFloat(expTotal) || 0);
+    if (total <= 0 || !expPayer) return;
+    setExpSplits((prev) => prev.map((s) => (s.personId === expPayer ? { ...s, paid: total } : s)));
   };
 
   const startEditExpense = (expenseId: string) => {
@@ -375,7 +511,9 @@ export const BorrowLendView: React.FC = () => {
     setExpDate(x.date.split('T')[0]);
     setExpIncluded(new Set(x.splits.map((s) => s.personId)));
     setExpSplits(x.splits.map((s) => ({ ...s })));
-    setExpAffectsWallet(false);
+    setExpAffectsWallet(x.walletAffected ?? false);
+    setExpWalletId(x.walletId ?? '');
+    setExpIncludeInHistory(x.includeInHistory ?? true);
     setExpMsg('');
   };
 
@@ -401,15 +539,108 @@ export const BorrowLendView: React.FC = () => {
     setExpMsg(res.message);
   };
 
+  // v4.1: share ONE member's record, or the FULL group record, as
+  // formatted text. shareText already falls back to clipboard copy
+  // (and then a .txt download) when Web Share is unavailable.
+  const shareMemberRecord = async (memberId: string) => {
+    if (!activeGroup || !groupSummary) return;
+    const row = groupSummary.perPerson.find((r) => r.id === memberId);
+    if (!row) return;
+    const memberExpenses = groupSummary.visibleExpenses.filter(
+      (x) => x.payerPersonId === memberId || x.splits.some((s) => s.personId === memberId)
+    );
+    const lines = [
+      `Group record — ${row.name} (${activeGroup.name})`,
+      `Shared from My Paisa on ${new Date().toLocaleDateString()}`,
+      '',
+      `Paid: ${cur}${row.paid.toLocaleString()} · Share: ${cur}${row.share.toLocaleString()} · Balance: ${
+        row.balance > 0.005
+          ? `owes ${cur}${row.balance.toLocaleString()}`
+          : row.balance < -0.005
+          ? `is owed ${cur}${Math.abs(row.balance).toLocaleString()}`
+          : 'settled'
+      }`,
+      '',
+      ...memberExpenses.map((x) => {
+        const split = x.splits.find((s) => s.personId === memberId);
+        return `${fmtDate(x.date)} — ${x.description}: total ${cur}${x.totalAmount.toLocaleString()} (paid by ${personNameOf(x.payerPersonId)}; ${row.name}: share ${cur}${split?.amount.toLocaleString() ?? 0}, paid ${cur}${split?.paid.toLocaleString() ?? 0})`;
+      }),
+      '',
+      ...groupSummary.settlements
+        .filter((s) => s.fromId === memberId || s.toId === memberId)
+        .map((s) => `${personNameOf(s.fromId)} pays ${personNameOf(s.toId)} ${cur}${s.amount.toLocaleString()}`),
+    ];
+    const res = await shareText(`Group — ${activeGroup.name} — ${row.name}`, lines.join('\n'), `mypaisa-group-${activeGroup.name}-${row.name}.txt`);
+    setGroupShareMsg(res.message);
+  };
+
+  const shareFullGroup = async () => {
+    if (!activeGroup || !groupSummary) return;
+    const lines = [
+      `Group record — ${activeGroup.name}`,
+      `Shared from My Paisa on ${new Date().toLocaleDateString()}`,
+      '',
+      `Total group spending: ${cur}${groupSummary.groupTotal.toLocaleString()}`,
+      `Equal share if split evenly: ${cur}${groupSummary.equalShare.toLocaleString()} per member`,
+      '',
+      'Per person:',
+      ...groupSummary.perPerson.map(
+        (r) =>
+          `${r.name}: paid ${cur}${r.paid.toLocaleString()}, share ${cur}${r.share.toLocaleString()}, ${
+            r.balance > 0.005
+              ? `owes ${cur}${r.balance.toLocaleString()}`
+              : r.balance < -0.005
+              ? `is owed ${cur}${Math.abs(r.balance).toLocaleString()}`
+              : 'settled'
+          }`
+      ),
+      '',
+      'Expenses:',
+      ...groupSummary.visibleExpenses.map(
+        (x) =>
+          `${fmtDate(x.date)} — ${x.description}: ${cur}${x.totalAmount.toLocaleString()} (paid by ${personNameOf(x.payerPersonId)}; ${x.splits
+            .map((s) => `${personNameOf(s.personId)} ${cur}${s.amount.toLocaleString()}`)
+            .join(', ')})`
+      ),
+      '',
+      'Who pays whom:',
+      ...(groupSummary.settlements.length > 0
+        ? groupSummary.settlements.map((s) => `${personNameOf(s.fromId)} pays ${personNameOf(s.toId)} ${cur}${s.amount.toLocaleString()}`)
+        : ['Everyone is settled.']),
+    ];
+    const res = await shareText(`Group — ${activeGroup.name}`, lines.join('\n'), `mypaisa-group-${activeGroup.name}.txt`);
+    setGroupShareMsg(res.message);
+  };
+
+  // v4.1 back-stack gap fix: the person/group detail screens are
+  // in-view drill-downs (not modals), so hardware Back previously
+  // skipped them and popped the whole tab. Registering them here —
+  // the same handler-stack idea as the reference useBackButton, via
+  // the base's own modalStack — makes Back close the detail first
+  // and only then go back a tab. Never forces the Dashboard.
+  const detailOpen = (tab === 'individual' && openPersonId !== null) || (tab === 'groups' && openGroupId !== null);
+  useModalBack(detailOpen, () => {
+    if (openPersonId !== null) {
+      setOpenPersonId(null);
+      closeAction();
+      setSelectedEntries(new Set());
+    } else if (openGroupId !== null) {
+      setOpenGroupId(null);
+      setEditingExpenseId(null);
+      setGroupMemberFilter(null);
+    }
+    return true;
+  });
+
   /* ------------------------------ person detail --------------------------- */
   if (activePerson && tab === 'individual') {
     const net = personNet(activePerson.entries);
     const settled = isSettled(net);
-    const entriesDesc = [...activePerson.entries].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-    const lentTotal = activePerson.entries.filter((e) => e.kind === 'lent').reduce((s, e) => s + e.amount, 0);
-    const borrowedTotal = activePerson.entries.filter((e) => e.kind === 'borrowed').reduce((s, e) => s + e.amount, 0);
-    const paidTotal = activePerson.entries.filter((e) => e.kind === 'repayment').reduce((s, e) => s + e.amount, 0);
-    const waivedTotal = activePerson.entries.filter((e) => e.kind === 'waived').reduce((s, e) => s + e.amount, 0);
+    // Totals/net above use ALL entries; the timeline shows only
+    // history-visible ones (personSummary is memoised above).
+    const summary = personSummary ?? { visibleEntries: activePerson.entries, hiddenCount: 0, lentTotal: 0, borrowedTotal: 0, paidTotal: 0, waivedTotal: 0 };
+    const entriesDesc = [...summary.visibleEntries].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+    const { lentTotal, borrowedTotal, paidTotal, waivedTotal, hiddenCount } = summary;
 
     return (
       <div className="flex flex-col gap-5 pb-28">
@@ -496,7 +727,7 @@ export const BorrowLendView: React.FC = () => {
             <button
               key={key}
               type="button"
-              onClick={() => { setAction(key); setAmountInput(''); setNoteInput(''); setError(''); setInfo(''); setAffectsWallet(false); setWalletId(accounts[0]?.id ?? ''); }}
+              onClick={() => { setAction(key); setAmountInput(''); setNoteInput(''); setError(''); setInfo(''); setAffectsWallet(true); setEntryIncludeInHistory(true); setWalletId(accounts[0]?.id ?? ''); }}
               disabled={(key === 'repayment' || key === 'waived') && settled}
               className="mp-card flex flex-col items-center gap-2 px-2 py-4 text-center transition-transform active:scale-95 disabled:opacity-40"
             >
@@ -536,7 +767,7 @@ export const BorrowLendView: React.FC = () => {
               <label className="mb-1 block text-xs font-semibold mp-text-2">Reason / note</label>
               <input autoCapitalize="sentences" spellCheck={true} inputMode="text" enterKeyHint="next" value={noteInput} onChange={(e) => setNoteInput(e.target.value)} placeholder="e.g. paid by bank transfer" className={FIELD} />
             </div>
-            <WalletPicker accounts={accounts} affectsWallet={affectsWallet} setAffectsWallet={setAffectsWallet} walletId={walletId} setWalletId={setWalletId} cur={cur} />
+            <WalletPicker accounts={accounts} affectsWallet={affectsWallet} setAffectsWallet={setAffectsWallet} walletId={walletId} setWalletId={setWalletId} cur={cur} includeInHistory={entryIncludeInHistory} setIncludeInHistory={setEntryIncludeInHistory} />
             {error && <p className="text-xs font-semibold text-rose-400">{error}</p>}
             <button type="submit" className="mp-brand-bg rounded-xl py-3 text-sm font-bold" style={{ color: 'var(--brand-ink)' }}>
               Save
@@ -560,6 +791,9 @@ export const BorrowLendView: React.FC = () => {
             </div>
           </div>
           {shareMsg && <p className="mb-2 text-xs font-semibold text-emerald-400">{shareMsg}</p>}
+          {hiddenCount > 0 && (
+            <p className="mb-2 text-xs mp-text-3">{hiddenCount} record{hiddenCount === 1 ? '' : 's'} hidden (Add to history off) — the balance above still includes {hiddenCount === 1 ? 'it' : 'them'}.</p>
+          )}
           {entriesDesc.length === 0 ? (
             <p className="py-6 text-center text-xs mp-text-3">No activity recorded yet.</p>
           ) : (
@@ -599,6 +833,9 @@ export const BorrowLendView: React.FC = () => {
                               notes: editNotes,
                               date: editDate,
                               kind: editKind,
+                              affectsWallet: editAffectsWallet,
+                              walletId: editAffectsWallet ? editWalletId : undefined,
+                              includeInHistory: editIncludeInHistory,
                             });
                             if (!res.ok) setError(res.message);
                             else setEditingEntryId(null);
@@ -613,6 +850,29 @@ export const BorrowLendView: React.FC = () => {
                           <input enterKeyHint="done" type="number" inputMode="decimal" value={editAmount} onChange={(e) => setEditAmount(e.target.value)} className={FIELD} />
                           <input type="date" value={editDate} onChange={(e) => setEditDate(e.target.value)} className={FIELD} />
                           <input autoCapitalize="sentences" spellCheck={true} inputMode="text" enterKeyHint="next" value={editNotes} onChange={(e) => setEditNotes(e.target.value)} className={FIELD} placeholder="Note" />
+                          <label className="flex items-center gap-2 text-xs font-semibold mp-text-2">
+                            <input type="checkbox" checked={editIncludeInHistory} onChange={(e) => setEditIncludeInHistory(e.target.checked)} className="h-4 w-4 rounded" />
+                            Add to history
+                          </label>
+                          {editKind !== 'waived' && (
+                            <>
+                              <label className="flex items-center gap-2 text-xs font-semibold mp-text-2">
+                                <input type="checkbox" checked={editAffectsWallet} onChange={(e) => setEditAffectsWallet(e.target.checked)} className="h-4 w-4 rounded" />
+                                Affects wallet balance
+                              </label>
+                              {editAffectsWallet && (
+                                <select value={editWalletId} onChange={(e) => setEditWalletId(e.target.value)} className={FIELD}>
+                                  <option value="">Pick a wallet…</option>
+                                  {accounts.map((a) => (
+                                    <option key={a.id} value={a.id}>
+                                      {a.name} ({cur}
+                                      {a.balance.toLocaleString()})
+                                    </option>
+                                  ))}
+                                </select>
+                              )}
+                            </>
+                          )}
                           {error && <p className="text-xs font-semibold text-rose-400">{error}</p>}
                           <div className="flex gap-2">
                             <button type="submit" className="mp-brand-bg flex-1 rounded-xl py-2 text-xs font-bold" style={{ color: 'var(--brand-ink)' }}>Save</button>
@@ -643,6 +903,9 @@ export const BorrowLendView: React.FC = () => {
                                 setEditNotes(entry.notes ?? '');
                                 setEditDate(entry.date.split('T')[0]);
                                 setEditKind(entry.kind);
+                                setEditIncludeInHistory(entry.includeInHistory ?? true);
+                                setEditAffectsWallet(entry.walletAffected ?? false);
+                                setEditWalletId(entry.walletId ?? accounts[0]?.id ?? '');
                                 setError('');
                               }}
                               className="flex items-center gap-1 text-[11px] font-bold mp-text-2"
@@ -689,10 +952,16 @@ export const BorrowLendView: React.FC = () => {
 
   /* ------------------------------- group detail --------------------------- */
   if (activeGroup && tab === 'groups') {
-    const allSplits = activeGroup.expenses.flatMap((x) => x.splits);
-    const balances = groupMemberBalances(allSplits);
-    const settlements = greedySettlement(balances);
-    const groupTotal = activeGroup.expenses.reduce((s, x) => s + x.totalAmount, 0);
+    const summary = groupSummary ?? {
+      visibleExpenses: activeGroup.expenses,
+      hiddenCount: 0,
+      groupTotal: 0,
+      equalShare: 0,
+      perPerson: [] as { id: string; name: string; paid: number; share: number; balance: number }[],
+      balances: [] as { personId: string; balance: number }[],
+      settlements: [] as { fromId: string; toId: string; amount: number }[],
+    };
+    const { groupTotal, settlements } = summary;
     const members = activeGroup.memberIds.map((id) => ({ id, name: personNameOf(id), removed: false }));
     const removed = (activeGroup.removedMemberIds ?? []).map((id) => ({ id, name: personNameOf(id), removed: true }));
 
@@ -701,7 +970,7 @@ export const BorrowLendView: React.FC = () => {
         <div className="flex items-center gap-2">
           <button
             type="button"
-            onClick={() => { setOpenGroupId(null); setEditingExpenseId(null); }}
+            onClick={() => { setOpenGroupId(null); setEditingExpenseId(null); setGroupMemberFilter(null); }}
             className="mp-tap flex items-center justify-center rounded-full text-zinc-400"
             aria-label="Back to groups"
           >
@@ -714,19 +983,39 @@ export const BorrowLendView: React.FC = () => {
         </div>
 
         <div className="mp-card p-6">
-          <span className="text-xs font-semibold uppercase tracking-wide mp-text-3">Total group spending</span>
-          <p className="mp-num mt-1 text-3xl font-extrabold">{cur}{groupTotal.toLocaleString()}</p>
-          <p className="mt-2 text-[11px] mp-text-3">Group balances are separate from individual borrow/lend records.</p>
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0">
+              <span className="text-xs font-semibold uppercase tracking-wide mp-text-3">Total group spending</span>
+              <p className="mp-num mt-1 text-3xl font-extrabold">{cur}{groupTotal.toLocaleString()}</p>
+            </div>
+            <button type="button" onClick={shareFullGroup} className="flex shrink-0 items-center gap-1 rounded-xl border border-zinc-800 px-3 py-2 text-[11px] font-bold mp-brand-fg">
+              <Share2 className="h-3.5 w-3.5" /> Share full record
+            </button>
+          </div>
+          <p className="mt-2 text-[11px] mp-text-3">
+            Group balances are separate from individual borrow/lend records.
+            {members.length > 0 && <> Equal share if split evenly: {cur}{summary.equalShare.toLocaleString()} per member.</>}
+            {summary.hiddenCount > 0 && <> {summary.hiddenCount} expense{summary.hiddenCount === 1 ? '' : 's'} hidden (Add to history off) — totals still include {summary.hiddenCount === 1 ? 'it' : 'them'}.</>}
+          </p>
+          {groupShareMsg && <p className="mt-2 text-xs font-semibold text-emerald-400">{groupShareMsg}</p>}
           <div className="mt-4 flex flex-col gap-2">
-            {balances.map((b) => (
-              <div key={b.personId} className="flex items-center justify-between text-xs">
-                <span className="font-semibold">{personNameOf(b.personId)}</span>
-                <span className={`mp-num font-bold ${b.balance > 0.005 ? 'text-rose-400' : b.balance < -0.005 ? 'text-emerald-400' : 'mp-text-3'}`}>
-                  {Math.abs(b.balance) < 0.005 ? 'Settled' : b.balance > 0 ? `Owes ${cur}${b.balance.toLocaleString()}` : `Is owed ${cur}${Math.abs(b.balance).toLocaleString()}`}
+            {summary.perPerson.map((r) => (
+              <div key={r.id} className="flex items-center justify-between gap-2 text-xs">
+                <span className="min-w-0 truncate font-semibold">{r.name}</span>
+                <span className="shrink-0 mp-text-3">
+                  Paid <span className="mp-num font-bold mp-text-2">{cur}{r.paid.toLocaleString()}</span>
+                  {' · '}Share <span className="mp-num font-bold mp-text-2">{cur}{r.share.toLocaleString()}</span>
+                  {' · '}
+                  <span className={`mp-num font-bold ${r.balance > 0.005 ? 'text-rose-400' : r.balance < -0.005 ? 'text-emerald-400' : 'mp-text-3'}`}>
+                    {Math.abs(r.balance) < 0.005 ? 'Settled' : r.balance > 0 ? `Owes ${cur}${r.balance.toLocaleString()}` : `Is owed ${cur}${Math.abs(r.balance).toLocaleString()}`}
+                  </span>
                 </span>
+                <button type="button" onClick={() => void shareMemberRecord(r.id)} className="flex shrink-0 items-center gap-1 text-[11px] font-bold mp-brand-fg" aria-label={`Share ${r.name}'s record`}>
+                  <Share2 className="h-3 w-3" /> Share
+                </button>
               </div>
             ))}
-            {balances.length === 0 && <p className="text-xs mp-text-3">No expenses yet.</p>}
+            {summary.perPerson.length === 0 && <p className="text-xs mp-text-3">No expenses yet.</p>}
           </div>
           {settlements.length > 0 && (
             <div className="mt-4 border-t border-zinc-800 pt-3">
@@ -740,6 +1029,43 @@ export const BorrowLendView: React.FC = () => {
             </div>
           )}
         </div>
+
+        {dailyTotals.length > 0 && (
+          <div className="mp-card p-5">
+            <h3 className="mb-1 text-sm font-bold">Daily records</h3>
+            <p className="mb-3 text-[11px] mp-text-3">Per-day totals from daily-mode expenses, with a running total. Settlement for daily records is calculated on demand below.</p>
+            <div className="flex flex-col gap-2">
+              {dailyTotals.map((d) => (
+                <div key={d.date} className="mp-inset p-3">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="font-bold">{fmtDate(new Date(`${d.date}T12:00:00`).toISOString())}</span>
+                    <span className="mp-num font-bold">{cur}{d.total.toLocaleString()}</span>
+                  </div>
+                  <p className="mt-1 text-[11px] mp-text-2">
+                    {d.perPerson.map((pp) => `${personNameOf(pp.id)} ${cur}${pp.amount.toLocaleString()}`).join(' · ')}
+                  </p>
+                  <p className="mt-1 text-[11px] mp-text-3">Running total: {cur}{d.runningTotal.toLocaleString()} · {d.count} record{d.count === 1 ? '' : 's'}</p>
+                </div>
+              ))}
+            </div>
+            <button type="button" onClick={() => setShowDailySettlement((v) => !v)} className="mt-3 text-[11px] font-bold mp-brand-fg">
+              {showDailySettlement ? 'Hide daily settlement' : 'Calculate daily settlement'}
+            </button>
+            {showDailySettlement && dailySettlement && (
+              <div className="mt-2">
+                {dailySettlement.length === 0 ? (
+                  <p className="text-xs mp-text-3">Daily records are settled.</p>
+                ) : (
+                  dailySettlement.map((s, i) => (
+                    <p key={i} className="text-xs mp-text-2">
+                      {personNameOf(s.fromId)} pays {personNameOf(s.toId)} {cur}{s.amount.toLocaleString()}
+                    </p>
+                  ))
+                )}
+              </div>
+            )}
+          </div>
+        )}
 
         <div className="mp-card p-5">
           <div className="mb-3 flex items-center justify-between">
@@ -852,6 +1178,9 @@ export const BorrowLendView: React.FC = () => {
             </div>
             <div className="flex flex-col gap-2">
               <p className="text-[11px] font-bold uppercase mp-text-3">Per-person amounts {expMode === 'equal' ? '(editable before saving)' : '(each record = one person\'s amount)'}</p>
+              <button type="button" onClick={markPayerPaidInFull} className="self-start text-[11px] font-bold mp-brand-fg">
+                Mark payer as paid in full (Paid = total)
+              </button>
               {members.map((m) => {
                 const split = expSplits.find((s) => s.personId === m.id) ?? { personId: m.id, amount: 0, paid: 0 };
                 const included = expIncluded.has(m.id);
@@ -870,7 +1199,7 @@ export const BorrowLendView: React.FC = () => {
                       className="rounded"
                       aria-label={`Include ${m.name}`}
                     />
-                    <span className="truncate text-xs font-semibold">{m.name}</span>
+                    <span className="min-w-0 truncate text-xs font-semibold">{m.name}</span>
                     <div className="grid grid-cols-2 gap-2">
                       <input enterKeyHint="done"
                         type="number"
@@ -901,9 +1230,7 @@ export const BorrowLendView: React.FC = () => {
                 );
               })}
             </div>
-            {!editingExpenseId && (
-              <WalletPicker accounts={accounts} affectsWallet={expAffectsWallet} setAffectsWallet={setExpAffectsWallet} walletId={expWalletId} setWalletId={setExpWalletId} cur={cur} />
-            )}
+            <WalletPicker accounts={accounts} affectsWallet={expAffectsWallet} setAffectsWallet={setExpAffectsWallet} walletId={expWalletId} setWalletId={setExpWalletId} cur={cur} includeInHistory={expIncludeInHistory} setIncludeInHistory={setExpIncludeInHistory} />
             {expMsg && <p className="text-xs font-semibold text-rose-400">{expMsg}</p>}
             <div className="flex gap-2">
               <button type="submit" className="mp-brand-bg flex-1 rounded-xl py-3 text-sm font-bold" style={{ color: 'var(--brand-ink)' }}>
@@ -927,18 +1254,46 @@ export const BorrowLendView: React.FC = () => {
           <div className="mb-3 flex items-center justify-between gap-2">
             <h3 className="text-sm font-bold">Expenses</h3>
             <div className="flex gap-2">
-              <button type="button" onClick={() => setSelectedExpenses(new Set(activeGroup.expenses.map((x) => x.id)))} className="text-[11px] font-bold mp-brand-fg">Select all</button>
+              <button type="button" onClick={() => setSelectedExpenses(new Set(filteredGroupExpenses.map((x) => x.id)))} className="text-[11px] font-bold mp-brand-fg">Select all</button>
               <button type="button" onClick={() => setSelectedExpenses(new Set())} className="text-[11px] font-bold mp-text-3">Clear</button>
               <button type="button" onClick={shareSelectedExpenses} className="flex items-center gap-1 text-[11px] font-bold mp-brand-fg">
                 <Share2 className="h-3.5 w-3.5" /> Share selected
               </button>
             </div>
           </div>
-          {activeGroup.expenses.length === 0 ? (
-            <p className="py-6 text-center text-xs mp-text-3">No expenses yet.</p>
+          {/* v4.1 member filter: filters this expense list only — the
+              settlement summary above always uses the whole group. */}
+          <div className="mb-3 flex flex-wrap gap-1.5" role="group" aria-label="Filter expenses by member">
+            <button
+              type="button"
+              onClick={() => setGroupMemberFilter(null)}
+              className={`rounded-full px-3 py-1.5 text-[11px] font-bold ${groupMemberFilter === null ? 'mp-brand-bg' : 'border border-zinc-800 mp-text-3'}`}
+              style={groupMemberFilter === null ? { color: 'var(--brand-ink)' } : undefined}
+            >
+              All members
+            </button>
+            {[...members, ...removed].map((m) => (
+              <button
+                key={m.id}
+                type="button"
+                onClick={() => setGroupMemberFilter(groupMemberFilter === m.id ? null : m.id)}
+                className={`max-w-[160px] truncate rounded-full px-3 py-1.5 text-[11px] font-bold ${groupMemberFilter === m.id ? 'mp-brand-bg' : 'border border-zinc-800 mp-text-3'}`}
+                style={groupMemberFilter === m.id ? { color: 'var(--brand-ink)' } : undefined}
+              >
+                {m.name}
+              </button>
+            ))}
+          </div>
+          {groupMemberFilter && (
+            <p className="mb-3 text-xs mp-text-3">
+              Showing {filteredGroupExpenses.length} expense{filteredGroupExpenses.length === 1 ? '' : 's'} for {personNameOf(groupMemberFilter)}.
+            </p>
+          )}
+          {filteredGroupExpenses.length === 0 ? (
+            <p className="py-6 text-center text-xs mp-text-3">{activeGroup.expenses.length === 0 ? 'No expenses yet.' : 'No expenses match this member filter.'}</p>
           ) : (
             <div className="flex flex-col gap-3">
-              {[...activeGroup.expenses].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()).map((x) => (
+              {[...filteredGroupExpenses].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()).map((x) => (
                 <div key={x.id} className="mp-inset flex gap-3 p-3.5">
                   <input
                     type="checkbox"
@@ -1041,7 +1396,7 @@ export const BorrowLendView: React.FC = () => {
         <>
           <button
             type="button"
-            onClick={() => { setIsAdding(true); setError(''); setWalletId(accounts[0]?.id ?? ''); }}
+            onClick={() => { setIsAdding(true); setError(''); setAffectsWallet(true); setEntryIncludeInHistory(true); setWalletId(accounts[0]?.id ?? ''); }}
             className="mp-brand-bg flex w-full items-center justify-center gap-2 rounded-xl py-3 text-sm font-bold"
             style={{ color: 'var(--brand-ink)' }}
           >
@@ -1084,7 +1439,7 @@ export const BorrowLendView: React.FC = () => {
                 <input inputMode="tel" enterKeyHint="done" type="tel" value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="Phone (optional)" className={FIELD} />
               </div>
               <input autoCapitalize="sentences" spellCheck={true} inputMode="text" enterKeyHint="next" value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Reason (optional)" className={FIELD} />
-              <WalletPicker accounts={accounts} affectsWallet={affectsWallet} setAffectsWallet={setAffectsWallet} walletId={walletId} setWalletId={setWalletId} cur={cur} />
+              <WalletPicker accounts={accounts} affectsWallet={affectsWallet} setAffectsWallet={setAffectsWallet} walletId={walletId} setWalletId={setWalletId} cur={cur} includeInHistory={entryIncludeInHistory} setIncludeInHistory={setEntryIncludeInHistory} />
               {error && <p className="text-xs font-semibold text-rose-400">{error}</p>}
               <button type="submit" className="mp-brand-bg rounded-xl py-3 text-sm font-bold" style={{ color: 'var(--brand-ink)' }}>
                 Save record
@@ -1167,6 +1522,8 @@ export const BorrowLendView: React.FC = () => {
                 setGroupInfo(res.message);
                 if (res.groupId) {
                   setOpenGroupId(res.groupId);
+                  setGroupMemberFilter(null);
+                  setShowDailySettlement(false);
                   openExpenseForm(res.groupId);
                 }
               }}
@@ -1204,7 +1561,7 @@ export const BorrowLendView: React.FC = () => {
                   <button
                     key={g.id}
                     type="button"
-                    onClick={() => { setOpenGroupId(g.id); openExpenseForm(g.id); }}
+                    onClick={() => { setOpenGroupId(g.id); setGroupMemberFilter(null); setShowDailySettlement(false); openExpenseForm(g.id); }}
                     className="mp-card w-full p-4 text-left transition-transform active:scale-[0.99]"
                   >
                     <div className="flex items-center gap-3">

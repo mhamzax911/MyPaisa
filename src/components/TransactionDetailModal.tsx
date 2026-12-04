@@ -131,19 +131,19 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({ 
                 <p className="flex items-center gap-1.5 text-[10px] font-bold uppercase mp-text-3">
                   <Tag className="h-3 w-3" /> Category
                 </p>
-                <p className="mt-1 truncate text-sm font-semibold">{tx.category}</p>
+                <p className="mt-1 break-words text-sm font-semibold">{tx.category}</p>
               </div>
               <div className="mp-inset p-3">
                 <p className="flex items-center gap-1.5 text-[10px] font-bold uppercase mp-text-3">
                   <Calendar className="h-3 w-3" /> Date
                 </p>
-                <p className="mt-1 truncate text-sm font-semibold">{new Date(tx.date).toLocaleDateString()}</p>
+                <p className="mt-1 break-words text-sm font-semibold">{new Date(tx.date).toLocaleDateString()}</p>
               </div>
               <div className="mp-inset p-3 col-span-2">
                 <p className="flex items-center gap-1.5 text-[10px] font-bold uppercase mp-text-3">
                   <CreditCard className="h-3 w-3" /> Payment method
                 </p>
-                <p className="mt-1 truncate text-sm font-semibold">{tx.paymentMethodDetail ?? tx.paymentMethod}</p>
+                <p className="mt-1 break-words text-sm font-semibold">{tx.paymentMethodDetail ?? tx.paymentMethod}</p>
                 {tx.type === 'transfer' && (
                   <p className="mt-1 text-xs mp-text-3">
                     {walletName(tx.fromAccountId) ?? '—'} → {walletName(tx.toAccountId) ?? '—'} · Not counted as income or expense

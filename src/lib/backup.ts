@@ -197,3 +197,150 @@ export function daysSince(iso?: string): number | null {
   if (Number.isNaN(t)) return null;
   return Math.floor((Date.now() - t) / 86400000);
 }
+
+/* ---------------------------------------------------------------------------
+ * Backups written by this app, kept on the device for one-tap restore (v4.1).
+ *
+ * The reference v3.3 build listed files through the Capacitor Filesystem
+ * plugin, which this app does not depend on — and browser `<a download>`
+ * writes inside an Android WebView are unreliable (empty files are common),
+ * which is exactly how "the backup downloads but will not restore" happens.
+ * So every backup this build writes through Settings is ALSO stored, as the
+ * exact string that was handed to the download/share/email path, in a small
+ * dedicated IndexedDB database. Restoring from the list reads that stored
+ * copy and skips the file picker entirely. Best effort throughout: a storage
+ * failure never blocks or fails the backup itself. Only the newest few
+ * copies are kept, so the store cannot grow without bound. This registry
+ * only ever contains backups written by THIS build — files written by
+ * older builds, or saved elsewhere, are restored through the file picker
+ * or the paste box instead.
+ * ------------------------------------------------------------------------ */
+
+export interface DeviceBackup {
+  name: string;
+  size: number;
+  /** Epoch milliseconds the copy was recorded. */
+  createdAt: number;
+}
+
+interface StoredDeviceBackup extends DeviceBackup {
+  content: string;
+}
+
+const DEVICE_BACKUP_DB = 'MyPaisaDeviceBackups';
+const DEVICE_BACKUP_STORE = 'backups';
+const MAX_DEVICE_BACKUPS = 5;
+
+function openDeviceBackupDb(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    if (typeof indexedDB === 'undefined') {
+      reject(new Error('IndexedDB is unavailable.'));
+      return;
+    }
+    const req = indexedDB.open(DEVICE_BACKUP_DB, 1);
+    req.onupgradeneeded = () => {
+      if (!req.result.objectStoreNames.contains(DEVICE_BACKUP_STORE)) {
+        req.result.createObjectStore(DEVICE_BACKUP_STORE, { keyPath: 'name' });
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error ?? new Error('Could not open the backup store.'));
+  });
+}
+
+function idbRequest<T>(req: IDBRequest<T>): Promise<T> {
+  return new Promise((resolve, reject) => {
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error ?? new Error('Backup store request failed.'));
+  });
+}
+
+async function pruneDeviceBackups(db: IDBDatabase): Promise<void> {
+  const tx = db.transaction(DEVICE_BACKUP_STORE, 'readwrite');
+  const store = tx.objectStore(DEVICE_BACKUP_STORE);
+  const all = (await idbRequest(store.getAll())) as StoredDeviceBackup[];
+  const ordered = [...all].sort((a, b) => a.createdAt - b.createdAt);
+  const excess = ordered.slice(0, Math.max(0, ordered.length - MAX_DEVICE_BACKUPS));
+  for (const old of excess) {
+    await idbRequest(store.delete(old.name));
+  }
+  await new Promise<void>((resolve, reject) => {
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error ?? new Error('Backup store prune failed.'));
+  });
+}
+
+/** Record the exact backup string just written, for one-tap restore later. Never throws. */
+export async function recordDeviceBackup(content: string, filename = backupFilename()): Promise<void> {
+  try {
+    const db = await openDeviceBackupDb();
+    try {
+      const tx = db.transaction(DEVICE_BACKUP_STORE, 'readwrite');
+      const store = tx.objectStore(DEVICE_BACKUP_STORE);
+      await idbRequest(
+        store.put({ name: filename, size: content.length, createdAt: Date.now(), content } as StoredDeviceBackup)
+      );
+      await new Promise<void>((resolve, reject) => {
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error ?? new Error('Backup store write failed.'));
+      });
+      await pruneDeviceBackups(db);
+    } finally {
+      db.close();
+    }
+  } catch {
+    // Best effort only — the backup itself already succeeded.
+  }
+}
+
+/** Backups this build recorded, newest first. Empty when none exist or storage is unavailable. */
+export async function listDeviceBackups(): Promise<DeviceBackup[]> {
+  try {
+    const db = await openDeviceBackupDb();
+    try {
+      const tx = db.transaction(DEVICE_BACKUP_STORE, 'readonly');
+      const all = (await idbRequest(tx.objectStore(DEVICE_BACKUP_STORE).getAll())) as StoredDeviceBackup[];
+      return all
+        .map(({ name, size, createdAt }) => ({ name, size, createdAt }))
+        .sort((a, b) => b.createdAt - a.createdAt);
+    } finally {
+      db.close();
+    }
+  } catch {
+    return [];
+  }
+}
+
+/** The stored content of one recorded backup. Throws when it is not there. */
+export async function readDeviceBackup(name: string): Promise<string> {
+  const db = await openDeviceBackupDb();
+  try {
+    const tx = db.transaction(DEVICE_BACKUP_STORE, 'readonly');
+    const rec = (await idbRequest(tx.objectStore(DEVICE_BACKUP_STORE).get(name))) as
+      | StoredDeviceBackup
+      | undefined;
+    if (!rec) throw new Error(`No stored backup named ${name}.`);
+    return rec.content;
+  } finally {
+    db.close();
+  }
+}
+
+/** Forget one recorded backup. Never throws. */
+export async function deleteDeviceBackup(name: string): Promise<void> {
+  try {
+    const db = await openDeviceBackupDb();
+    try {
+      const tx = db.transaction(DEVICE_BACKUP_STORE, 'readwrite');
+      await idbRequest(tx.objectStore(DEVICE_BACKUP_STORE).delete(name));
+      await new Promise<void>((resolve) => {
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+      });
+    } finally {
+      db.close();
+    }
+  } catch {
+    /* best effort */
+  }
+}

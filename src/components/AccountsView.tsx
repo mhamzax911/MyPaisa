@@ -3,6 +3,7 @@ import { useFinancials } from '../state/FinancialContext';
 import { FinancialAccountType } from '../types';
 import { Landmark, Smartphone, Wallet, Plus, Trash2, Pencil, Check, X, WalletCards, ArrowLeftRight, ChevronDown, ChevronUp } from 'lucide-react';
 import { normalizePaymentMethods } from '../lib/money';
+import { isTransactionVisibleInHistory } from '../lib/history';
 
 const TYPE_META: Record<FinancialAccountType, { label: string; icon: React.ElementType; tone: string }> = {
   bank: { label: 'Bank accounts', icon: Landmark, tone: '#3B82F6' },
@@ -14,7 +15,7 @@ const FIELD =
   'w-full rounded-xl border border-zinc-800 bg-zinc-900 px-3.5 py-2.5 text-sm outline-none focus:border-emerald-500 mp-text';
 
 export const AccountsView: React.FC = () => {
-  const { accounts, transactions, userProfile, addAccount, renameAccount, updateAccount, setAccountBalance, deleteAccount, transferFunds } =
+  const { accounts, transactions, borrowLendPersons, borrowLendGroups, userProfile, addAccount, renameAccount, updateAccount, setAccountBalance, deleteAccount, transferFunds } =
     useFinancials();
   const cur = userProfile.currencySymbol;
 
@@ -386,8 +387,11 @@ export const AccountsView: React.FC = () => {
       {expandedId && (() => {
         const target = accounts.find((a) => a.id === expandedId);
         if (!target) return null;
+        // v4.1: history-opted-out records are hidden here too (the
+        // delete-dialog count above is intentionally unfiltered — a
+        // reassignment must cover every linked record, hidden or not).
         const history = transactions
-          .filter((t) => t.accountId === expandedId || t.fromAccountId === expandedId || t.toAccountId === expandedId)
+          .filter((t) => (t.accountId === expandedId || t.fromAccountId === expandedId || t.toAccountId === expandedId) && isTransactionVisibleInHistory(t, borrowLendPersons, borrowLendGroups))
           .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
         return (
           <div className="mp-card p-5">

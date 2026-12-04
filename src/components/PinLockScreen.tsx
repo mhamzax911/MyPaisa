@@ -3,6 +3,7 @@ import { Delete, ShieldCheck, Upload, Trash2 } from 'lucide-react';
 import { Logo } from './Logo';
 import { useFinancials } from '../state/FinancialContext';
 import { pinLockRemainingSeconds } from '../lib/pinSecurity';
+import { BackupPasswordError, decodeBackup } from '../lib/backupCrypto';
 
 /**
  * App lock screen.
@@ -33,6 +34,9 @@ export const PinLockScreen: React.FC = () => {
   const [verifying, setVerifying] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   const [restoreMsg, setRestoreMsg] = useState('');
+  /** Raw text of a password-protected backup waiting for its password. */
+  const [pendingRestore, setPendingRestore] = useState<string | null>(null);
+  const [restorePassword, setRestorePassword] = useState('');
   const [showEraseConfirm, setShowEraseConfirm] = useState(false);
   const [eraseConfirmText, setEraseConfirmText] = useState('');
   const [busy, setBusy] = useState(false);
@@ -89,29 +93,65 @@ export const PinLockScreen: React.FC = () => {
     setPin((p) => p.slice(0, -1));
   };
 
+  const restoreDecoded = (text: string, password?: string) => {
+    // Forgot-PIN restore: the backup has no PIN, so the local PIN is
+    // cleared and no PIN is taken from the file. Set a new PIN in
+    // Settings afterwards.
+    const result = importBackup(text, { preserveLocalSecrets: false });
+    setRestoreMsg(
+      result.ok
+        ? `${result.message} Your PIN was cleared — set a new one in Settings.`
+        : result.message
+    );
+    if (result.ok) {
+      setPendingRestore(null);
+      setRestorePassword('');
+    }
+  };
+
   const handleRestoreFile = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     const reader = new FileReader();
     reader.onerror = () => setRestoreMsg('Could not read that file.');
-    reader.onload = (event) => {
+    reader.onload = async (event) => {
       const content = event.target?.result;
       if (typeof content !== 'string') {
         setRestoreMsg('That file could not be read as text.');
         return;
       }
-      // Forgot-PIN restore: the backup has no PIN, so the local PIN is
-      // cleared and no PIN is taken from the file. Set a new PIN in
-      // Settings afterwards.
-      const result = importBackup(content, { preserveLocalSecrets: false });
-      setRestoreMsg(
-        result.ok
-          ? `${result.message} Your PIN was cleared — set a new one in Settings.`
-          : result.message
-      );
+      // Encrypted envelopes (v3.3+) must be decrypted first; plain
+      // backups pass through unchanged. The backup password is typed
+      // here on the device, never sent anywhere.
+      try {
+        const json = await decodeBackup(content);
+        restoreDecoded(json);
+      } catch (err) {
+        if (err instanceof BackupPasswordError) {
+          setPendingRestore(content);
+          setRestorePassword('');
+          setRestoreMsg('This backup is password-protected. Enter its backup password below.');
+        } else {
+          setRestoreMsg(`Could not open that file: ${String(err)}`);
+        }
+      }
     };
     reader.readAsText(file);
     e.target.value = '';
+  };
+
+  const handlePendingRestore = async () => {
+    if (!pendingRestore) return;
+    try {
+      const json = await decodeBackup(pendingRestore, restorePassword);
+      restoreDecoded(json);
+    } catch (err) {
+      setRestoreMsg(
+        err instanceof BackupPasswordError
+          ? 'Wrong backup password. Try again.'
+          : `Could not open that file: ${String(err)}`
+      );
+    }
   };
 
   const handleErase = async () => {
@@ -228,7 +268,31 @@ export const PinLockScreen: React.FC = () => {
             <Upload className="h-3.5 w-3.5 text-amber-400" />
             Restore from backup
           </button>
-          <input ref={fileRef} type="file" accept=".json,application/json" onChange={handleRestoreFile} className="hidden" />
+          <input ref={fileRef} type="file" accept=".json,.bin,application/json,text/plain" onChange={handleRestoreFile} className="hidden" />
+          {pendingRestore && (
+            <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3">
+              <p className="text-[11px] leading-relaxed text-amber-200">
+                Enter the backup password for this file. It is used only on this device.
+              </p>
+              <div className="mt-2 flex gap-2">
+                <input autoCapitalize="none" spellCheck={false} inputMode="text" enterKeyHint="done"
+                  type="password"
+                  value={restorePassword}
+                  onChange={(e) => setRestorePassword(e.target.value)}
+                  placeholder="Backup password"
+                  className="min-w-0 flex-1 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs text-white outline-none placeholder-zinc-500"
+                />
+                <button
+                  type="button"
+                  disabled={restorePassword.length === 0}
+                  onClick={handlePendingRestore}
+                  className="rounded-lg bg-emerald-500 px-3 py-2 text-xs font-bold text-black disabled:opacity-50"
+                >
+                  Unlock
+                </button>
+              </div>
+            </div>
+          )}
           <button
             type="button"
             onClick={() => setShowEraseConfirm((v) => !v)}

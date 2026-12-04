@@ -289,7 +289,7 @@ export const GoalsView: React.FC = () => {
 
                 <div className="my-4">
                   <div className="flex items-baseline justify-between gap-2 mb-1.5">
-                    <span className={`mp-num truncate text-3xl font-medium tracking-tight ${isDark ? 'text-white' : 'text-zinc-900'}`}>
+                    <span className={`mp-num min-w-0 truncate text-3xl font-medium tracking-tight ${isDark ? 'text-white' : 'text-zinc-900'}`}>
                       {userProfile.currencySymbol}
                       {g.currentAmount.toLocaleString()}
                     </span>
@@ -306,7 +306,7 @@ export const GoalsView: React.FC = () => {
                   </div>
 
                   <div className="flex justify-between gap-2 text-[11px] text-zinc-500 font-mono mt-3">
-                    <span className="mp-num truncate">
+                    <span className="mp-num min-w-0 truncate">
                       Target: {userProfile.currencySymbol}
                       {g.targetAmount.toLocaleString()}
                     </span>

@@ -1,5 +1,6 @@
 import React from 'react';
 import { useFinancials } from '../state/FinancialContext';
+import { APP_VERSION } from '../lib/version';
 import {
   LayoutDashboard,
   Receipt,
@@ -157,7 +158,7 @@ export const Navigation: React.FC = () => {
               </span>
             </div>
             <p className="text-[10px] text-zinc-500 font-medium leading-relaxed">
-              SIHFZ Architecture v3.1 with local PWA storage.
+              SIHFZ Architecture v{APP_VERSION} with local PWA storage.
             </p>
           </div>
         </div>
@@ -265,8 +266,8 @@ export const Navigation: React.FC = () => {
                     <UserCheck className="h-5 w-5" />
                   </span>
                 )}
-                <div>
-                  <h3 className="text-sm font-extrabold truncate max-w-[120px]">{userProfile.name}</h3>
+                <div className="min-w-0">
+                  <h3 className="mp-clamp-1 text-sm font-extrabold">{userProfile.name}</h3>
                   <p className="text-[11px] text-zinc-500 font-mono">@{userProfile.username || 'alex'}</p>
                 </div>
               </div>
@@ -396,7 +397,7 @@ export const Navigation: React.FC = () => {
             <div className="mt-auto pt-4 border-t border-zinc-800/60 text-center">
               <div className="flex items-center justify-center gap-1.5 text-xs font-bold text-emerald-500 mb-1">
                 <ShieldCheck className="h-4 w-4" />
-                <span>My Paisa v3.1</span>
+                <span>My Paisa v{APP_VERSION}</span>
               </div>
               <p className="text-[10px] text-zinc-500">
                 Developed by SIHFZ • Progressive Web App

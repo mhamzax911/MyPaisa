@@ -71,7 +71,13 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
   const [methodDetail, setMethodDetail] = useState<string>(initialTx?.paymentMethodDetail ?? '');
   const [toAccountId, setToAccountId] = useState<string>(initialTx?.toAccountId ?? '');
   const [personName, setPersonName] = useState('');
-  const [affectsWallet, setAffectsWallet] = useState(initialTx?.affectsWallet ?? false);
+  // v4.1: BOTH flags default ON. A pre-existing record keeps its wallet
+  // behaviour: wallet-affected when it has a wallet link (or an explicit
+  // affectsWallet flag), ledger-only otherwise.
+  const [affectsWallet, setAffectsWallet] = useState(
+    initialTx ? initialTx.affectsWallet ?? !!initialTx.accountId : true
+  );
+  const [includeInHistory, setIncludeInHistory] = useState(initialTx?.includeInHistory ?? true);
   const [notes, setNotes] = useState(initialTx?.notes ?? '');
   const [tags, setTags] = useState((initialTx?.tags ?? []).join(', '));
   const [error, setError] = useState('');
@@ -177,12 +183,13 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
           date: new Date(date).toISOString(),
           fromAccountId: accountId,
           toAccountId,
+          includeInHistory,
           notes,
         });
         onClose();
         return;
       }
-      const res = transferFunds(accountId, toAccountId, numAmount, notes || undefined, date);
+      const res = transferFunds(accountId, toAccountId, numAmount, notes || undefined, date, includeInHistory);
       if (!res.ok) {
         setError(res.message);
         return;
@@ -211,6 +218,7 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
             paymentMethodDetail: effectiveMethod,
             accountId: affectsWallet ? accountId || undefined : undefined,
             affectsWallet,
+            includeInHistory,
             notes,
             tags: tags.split(',').map((t) => t.trim()).filter(Boolean),
           });
@@ -233,6 +241,7 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
         date,
         affectsWallet,
         walletId: affectsWallet ? accountId || undefined : undefined,
+        includeInHistory,
       });
       if (!res.ok) {
         setError(res.message);
@@ -260,7 +269,11 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
       date: new Date(date).toISOString(),
       paymentMethod: mapMethodToLegacy(effectiveMethod),
       paymentMethodDetail: effectiveMethod,
-      accountId: accountId || undefined,
+      // Wallet OFF = no wallet link, so updateTransaction applies no
+      // delta (and reverses the old one on edit). Wallet ON with no
+      // wallet picked also links nothing — same as before.
+      accountId: affectsWallet ? accountId || undefined : undefined,
+      includeInHistory,
       baseAmount: Number.isFinite(parsedBase) && parsedBase > 0 ? parsedBase : undefined,
       taxFeeAmount: Number.isFinite(parsedTax) && parsedTax > 0 ? parsedTax : undefined,
       receiptImage: receiptImage || undefined,
@@ -592,17 +605,51 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
             </div>
           )}
 
-          {(type === 'borrow' || type === 'lend') && !editing && (
-            <label className="flex items-center gap-2 text-xs font-semibold text-zinc-400">
-              <input type="checkbox" checked={affectsWallet} onChange={(e) => setAffectsWallet(e.target.checked)} className="rounded" />
-              Affect wallet (move money in/out of the wallet above). Off = ledger-only, no balance change.
-            </label>
+          {/* v4.1 record flags — both default ON. "Add to history" only
+              hides the record from History/timelines; totals and any
+              wallet move are unchanged. Transfers always move wallets,
+              so their wallet box is shown checked and disabled. */}
+          {!(editing && initialTx?.linkedEntryId) && (
+            <div className={`flex flex-col gap-2.5 rounded-xl border p-3 ${isDark ? 'border-zinc-800 bg-zinc-900/60' : 'border-zinc-200 bg-zinc-50'}`}>
+              <label className="flex cursor-pointer items-start gap-2 text-xs font-semibold text-zinc-400">
+                <input
+                  type="checkbox"
+                  checked={includeInHistory}
+                  onChange={(e) => setIncludeInHistory(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 shrink-0 rounded text-emerald-500 focus:ring-emerald-500"
+                />
+                <span>
+                  Add to history
+                  <span className="block text-[11px] font-normal text-zinc-500">Shows in History and timelines. Off hides it there only — totals stay the same.</span>
+                </span>
+              </label>
+              {type === 'transfer' ? (
+                <p className="flex items-start gap-2 text-xs font-semibold text-zinc-400">
+                  <input type="checkbox" checked disabled className="mt-0.5 h-4 w-4 shrink-0 rounded text-emerald-500" aria-label="Affects wallet balance (always on for transfers)" />
+                  <span>
+                    Affects wallet balance
+                    <span className="block text-[11px] font-normal text-zinc-500">Transfers always move money between wallets.</span>
+                  </span>
+                </p>
+              ) : (
+                <label className="flex cursor-pointer items-start gap-2 text-xs font-semibold text-zinc-400">
+                  <input
+                    type="checkbox"
+                    checked={affectsWallet}
+                    onChange={(e) => setAffectsWallet(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 shrink-0 rounded text-emerald-500 focus:ring-emerald-500"
+                  />
+                  <span>
+                    Affects wallet balance
+                    <span className="block text-[11px] font-normal text-zinc-500">Off = ledger-only, no balance change. Pick a wallet above for it to move money.</span>
+                  </span>
+                </label>
+              )}
+            </div>
           )}
-          {(type === 'borrow' || type === 'lend') && editing && initialTx && (
+          {editing && initialTx?.linkedEntryId && (
             <p className="text-[11px] text-zinc-500">
-              {initialTx.linkedEntryId
-                ? 'This record is linked to a Borrow & Lend entry — edit it from that person’s timeline.'
-                : 'Wallet-affect for this record can be changed from the Borrow & Lend timeline.'}
+              This record is linked to a Borrow &amp; Lend entry — edit it from that person’s timeline so its wallet move stays correct.
             </p>
           )}
 

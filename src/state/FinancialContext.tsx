@@ -255,7 +255,7 @@ interface FinancialContextType {
   /** Delete a wallet. Linked records are reassigned to `reassignToId` or unlinked ("No wallet") — never orphaned silently. */
   deleteAccount: (id: string, reassignToId?: string) => void;
   /** Moves money between two of the user's own accounts (e.g. bank -> cash). Does not touch income/expense totals. */
-  transferFunds: (fromAccountId: string, toAccountId: string, amount: number, note?: string, date?: string) => { ok: boolean; message: string };
+  transferFunds: (fromAccountId: string, toAccountId: string, amount: number, note?: string, date?: string, includeInHistory?: boolean) => { ok: boolean; message: string };
   completeAccountSetup: (input: {
     banks: { name: string; balance: number; paymentMethods?: string[] }[];
     wallets: { name: string; balance: number; paymentMethods?: string[] }[];
@@ -321,11 +321,12 @@ interface FinancialContextType {
     phone?: string;
     affectsWallet?: boolean;
     walletId?: string;
+    includeInHistory?: boolean;
   }) => { ok: boolean; message: string; personId?: string; applied: number };
   updatePersonEntry: (
     personId: string,
     entryId: string,
-    patch: { amount?: number; date?: string; notes?: string; kind?: 'lent' | 'borrowed' | 'repayment' | 'waived' }
+    patch: { amount?: number; date?: string; notes?: string; kind?: 'lent' | 'borrowed' | 'repayment' | 'waived'; affectsWallet?: boolean; walletId?: string; includeInHistory?: boolean }
   ) => { ok: boolean; message: string };
   deletePersonEntry: (personId: string, entryId: string) => void;
   deleteBorrowLendPerson: (personId: string) => void;
@@ -349,11 +350,12 @@ interface FinancialContextType {
     affectsWallet?: boolean;
     walletId?: string;
     notes?: string;
+    includeInHistory?: boolean;
   }) => { ok: boolean; message: string; expenseId?: string };
   updateGroupExpense: (
     groupId: string,
     expenseId: string,
-    patch: { description?: string; totalAmount?: number; payerPersonId?: string; mode?: 'equal' | 'daily'; splits?: { personId: string; amount: number; paid: number }[]; date?: string }
+    patch: { description?: string; totalAmount?: number; payerPersonId?: string; mode?: 'equal' | 'daily'; splits?: { personId: string; amount: number; paid: number }[]; date?: string; affectsWallet?: boolean; walletId?: string; includeInHistory?: boolean }
   ) => { ok: boolean; message: string };
   deleteGroupExpense: (groupId: string, expenseId: string) => void;
 
@@ -1509,7 +1511,8 @@ export const FinancialProvider: React.FC<{ children: ReactNode }> = ({ children 
     toAccountId: string,
     amount: number,
     note?: string,
-    date?: string
+    date?: string,
+    includeInHistory?: boolean
   ): { ok: boolean; message: string } => {
     const rounded = round2(amount);
     const problem = validateTransfer(accounts, fromAccountId, toAccountId, rounded);
@@ -1536,6 +1539,7 @@ export const FinancialProvider: React.FC<{ children: ReactNode }> = ({ children 
       transferId: txId,
       excludeFromTotals: true,
       walletDeltaApplied: true,
+      includeInHistory,
       notes: note?.trim() || undefined,
       createdAt: now,
       updatedAt: now,
@@ -1683,7 +1687,9 @@ export const FinancialProvider: React.FC<{ children: ReactNode }> = ({ children 
         prev.map((p) => {
           if (p.id !== next.relatedId) return p;
           const withEdit = p.entries.map((e) =>
-            e.id === next.linkedEntryId ? { ...e, amount: next.amount, date: next.date, notes: next.notes } : e
+            e.id === next.linkedEntryId
+              ? { ...e, amount: next.amount, date: next.date, notes: next.notes, includeInHistory: next.includeInHistory }
+              : e
           );
           return { ...p, entries: replaySignedDeltas(withEdit) };
         })
@@ -2086,6 +2092,7 @@ export const FinancialProvider: React.FC<{ children: ReactNode }> = ({ children 
     phone?: string;
     affectsWallet?: boolean;
     walletId?: string;
+    includeInHistory?: boolean;
   }): { ok: boolean; message: string; personId?: string; applied: number } => {
     const amt = round2(input.amount);
     if (!Number.isFinite(amt) || amt <= 0) return { ok: false, message: 'Enter an amount greater than zero.', applied: 0 };
@@ -2168,6 +2175,7 @@ export const FinancialProvider: React.FC<{ children: ReactNode }> = ({ children 
         affectsWallet: true,
         excludeFromTotals: true,
         walletDeltaApplied: true,
+        includeInHistory: input.includeInHistory,
         relatedId: personId,
         linkedEntryId: entryId,
         notes: input.notes?.trim() || undefined,
@@ -2189,6 +2197,7 @@ export const FinancialProvider: React.FC<{ children: ReactNode }> = ({ children 
       walletId: wallet?.id,
       walletDelta,
       linkedTransactionId,
+      includeInHistory: input.includeInHistory,
     };
     setBorrowLendPersons((prev) => {
       const found = prev.find((p) => p.id === personId);
@@ -2205,7 +2214,7 @@ export const FinancialProvider: React.FC<{ children: ReactNode }> = ({ children 
   const updatePersonEntry = (
     personId: string,
     entryId: string,
-    patch: { amount?: number; date?: string; notes?: string; kind?: 'lent' | 'borrowed' | 'repayment' | 'waived' }
+    patch: { amount?: number; date?: string; notes?: string; kind?: 'lent' | 'borrowed' | 'repayment' | 'waived'; affectsWallet?: boolean; walletId?: string; includeInHistory?: boolean }
   ): { ok: boolean; message: string } => {
     const person = borrowLendPersons.find((p) => p.id === personId);
     const entry = person?.entries.find((e) => e.id === entryId);
@@ -2213,12 +2222,27 @@ export const FinancialProvider: React.FC<{ children: ReactNode }> = ({ children 
     const newAmount = patch.amount !== undefined ? round2(patch.amount) : entry.amount;
     if (!Number.isFinite(newAmount) || newAmount <= 0) return { ok: false, message: 'Enter an amount greater than zero.' };
     const newKind = patch.kind ?? entry.kind;
+    // v4.1: the edit form may toggle the wallet flag. The OLD effect is
+    // respected by the whole-list wallet diff below: replay recomputes
+    // walletDelta from the NEW flag, the diff (after − before) reverses
+    // the old move and applies the new one exactly once.
+    const newWalletAffected = newKind === 'waived' ? false : patch.affectsWallet ?? entry.walletAffected ?? false;
+    const newWalletId = newWalletAffected ? patch.walletId ?? entry.walletId : undefined;
+    if (newWalletAffected && !newWalletId) {
+      return { ok: false, message: 'Pick the wallet this amount is added to / removed from.', };
+    }
+    if (newWalletAffected && newWalletId && !walletOf(newWalletId)) {
+      return { ok: false, message: 'Wallet not found.' };
+    }
     const edited: BorrowLendPersonEntry = {
       ...entry,
       kind: newKind,
       amount: newAmount,
       date: patch.date ? new Date(patch.date).toISOString() : entry.date,
       notes: patch.notes !== undefined ? patch.notes : entry.notes,
+      walletAffected: newWalletAffected,
+      walletId: newWalletId,
+      includeInHistory: patch.includeInHistory ?? entry.includeInHistory,
     };
     const replayed = replaySignedDeltas(person.entries.map((e) => (e.id === entryId ? edited : e)));
     const newEntry = replayed.find((e) => e.id === entryId);
@@ -2230,20 +2254,66 @@ export const FinancialProvider: React.FC<{ children: ReactNode }> = ({ children 
     if (!applyWalletDeltaDiff(beforeSums, afterSums)) {
       return { ok: false, message: 'Insufficient funds in the affected wallet for this change.' };
     }
-    // Sync the linked wallet record (amount/date/notes); its delta was
-    // already handled by the wallet diff above, so update it in place
-    // without re-applying anything.
-    if (entry.linkedTransactionId) {
+    let finalEntries = replayed;
+    // Linked wallet record: its delta was already handled by the diff
+    // above, so it is only synced / created / removed in place — never
+    // re-applied. Creating it here (wallet toggled ON) records the move
+    // the diff just made; removing it (toggled OFF) drops the record
+    // whose move the diff just reversed.
+    if (newWalletAffected && entry.linkedTransactionId) {
       setTransactions((prev) =>
         prev.map((t) =>
           t.id === entry.linkedTransactionId
-            ? { ...t, amount: newAmount, date: newEntry.date, notes: newEntry.notes, updatedAt: new Date().toISOString() }
+            ? { ...t, amount: newAmount, date: newEntry.date, notes: newEntry.notes, accountId: newWalletId ?? t.accountId, includeInHistory: newEntry.includeInHistory, updatedAt: new Date().toISOString() }
             : t
         )
       );
+    } else if (newWalletAffected && !entry.linkedTransactionId && newEntry.walletDelta) {
+      const wallet = walletOf(newWalletId);
+      if (wallet) {
+        const netBefore = round2(
+          replayed.slice(0, replayed.findIndex((e) => e.id === entryId)).reduce((s, e) => s + (e.signedDelta ?? 0), 0)
+        );
+        const methodDetail = wallet.paymentMethods?.[0] ?? defaultPaymentMethods(wallet.name, wallet.type)[0];
+        const txId = uid('tx');
+        const now = new Date().toISOString();
+        appendTransactionRecord({
+          id: txId,
+          title:
+            newKind === 'lent'
+              ? `Lent to ${person.name}`
+              : newKind === 'borrowed'
+              ? `Borrowed from ${person.name}`
+              : netBefore > 0
+              ? `Repayment received from ${person.name}`
+              : `Repayment paid to ${person.name}`,
+          amount: newAmount,
+          type: newKind === 'lent' ? 'lend' : newKind === 'borrowed' ? 'borrow' : newKind === 'repayment' && netBefore < 0 ? 'lend' : 'borrow',
+          mainCategory: 'Loans & Debts',
+          category: 'Loans & Debts',
+          date: newEntry.date,
+          paymentMethod: mapMethodToLegacy(methodDetail),
+          paymentMethodDetail: methodDetail,
+          accountId: wallet.id,
+          affectsWallet: true,
+          excludeFromTotals: true,
+          walletDeltaApplied: true,
+          includeInHistory: newEntry.includeInHistory,
+          relatedId: personId,
+          linkedEntryId: entryId,
+          notes: newEntry.notes,
+          createdAt: now,
+          updatedAt: now,
+        });
+        finalEntries = replayed.map((e) => (e.id === entryId ? { ...e, linkedTransactionId: txId } : e));
+      }
+    } else if (!newWalletAffected && entry.linkedTransactionId) {
+      const linkedId = entry.linkedTransactionId;
+      setTransactions((prev) => prev.filter((t) => t.id !== linkedId));
+      finalEntries = replayed.map((e) => (e.id === entryId ? { ...e, linkedTransactionId: undefined } : e));
     }
     setBorrowLendPersons((prev) =>
-      prev.map((p) => (p.id === personId ? { ...p, entries: replayed } : p))
+      prev.map((p) => (p.id === personId ? { ...p, entries: finalEntries } : p))
     );
     return { ok: true, message: 'Entry updated.' };
   };
@@ -2475,6 +2545,7 @@ export const FinancialProvider: React.FC<{ children: ReactNode }> = ({ children 
     affectsWallet?: boolean;
     walletId?: string;
     notes?: string;
+    includeInHistory?: boolean;
   }): { ok: boolean; message: string; expenseId?: string } => {
     const group = borrowLendGroups.find((g) => g.id === input.groupId);
     if (!group) return { ok: false, message: 'Group not found.' };
@@ -2521,6 +2592,7 @@ export const FinancialProvider: React.FC<{ children: ReactNode }> = ({ children 
         accountId: wallet.id,
         excludeFromTotals: true,
         walletDeltaApplied: true,
+        includeInHistory: input.includeInHistory,
         relatedId: group.id,
         notes: input.notes?.trim() || undefined,
         createdAt: now,
@@ -2541,6 +2613,7 @@ export const FinancialProvider: React.FC<{ children: ReactNode }> = ({ children 
       walletDelta,
       linkedTransactionId,
       notes: input.notes?.trim() || undefined,
+      includeInHistory: input.includeInHistory,
     };
     setBorrowLendGroups((prev) =>
       prev.map((g) => (g.id === input.groupId ? { ...g, expenses: [expense, ...g.expenses] } : g))
@@ -2551,7 +2624,7 @@ export const FinancialProvider: React.FC<{ children: ReactNode }> = ({ children 
   const updateGroupExpense = (
     groupId: string,
     expenseId: string,
-    patch: { description?: string; totalAmount?: number; payerPersonId?: string; mode?: 'equal' | 'daily'; splits?: { personId: string; amount: number; paid: number }[]; date?: string }
+    patch: { description?: string; totalAmount?: number; payerPersonId?: string; mode?: 'equal' | 'daily'; splits?: { personId: string; amount: number; paid: number }[]; date?: string; affectsWallet?: boolean; walletId?: string; includeInHistory?: boolean }
   ): { ok: boolean; message: string } => {
     const group = borrowLendGroups.find((g) => g.id === groupId);
     const expense = group?.expenses.find((x) => x.id === expenseId);
@@ -2563,24 +2636,79 @@ export const FinancialProvider: React.FC<{ children: ReactNode }> = ({ children 
     if (Math.abs(splitSum - total) > 0.01) {
       return { ok: false, message: `Splits add up to ${splitSum.toLocaleString()}, but the total is ${total.toLocaleString()}.` };
     }
+    // v4.1: the edit form may toggle the wallet flag / wallet. The OLD
+    // move is reversed on the OLD wallet and the NEW move applied on
+    // the NEW wallet, exactly once, netted per wallet. The old code
+    // only diffed on expense.walletId, so toggling ON from ledger-only
+    // moved nothing at all.
+    const newWalletAffected = patch.affectsWallet ?? expense.walletAffected ?? false;
+    const newWalletId = newWalletAffected ? patch.walletId ?? expense.walletId : undefined;
+    if (newWalletAffected && !newWalletId) return { ok: false, message: 'Pick the wallet this expense was paid from.' };
+    const newWallet = newWalletId ? walletOf(newWalletId) : undefined;
+    if (newWalletAffected && !newWallet) return { ok: false, message: 'Wallet not found.' };
     const oldWalletDelta = expense.walletDelta ?? 0;
-    const newWalletDelta = expense.walletAffected ? -total : 0;
-    const diff = round2(newWalletDelta - oldWalletDelta);
-    if (expense.walletId && diff !== 0) {
-      const wallet = walletOf(expense.walletId);
-      if (wallet && diff < 0 && -diff - wallet.balance > MONEY_EPSILON) {
-        return { ok: false, message: `Insufficient funds in ${wallet.name}: available ${round2(wallet.balance).toLocaleString()}.` };
-      }
-      applyDeltas([{ accountId: expense.walletId, signedAmount: diff }]);
+    const oldWalletId = expense.walletId;
+    const newWalletDelta = newWalletAffected ? -total : 0;
+    const netByWallet = new Map<string, number>();
+    if (oldWalletId && oldWalletDelta !== 0) {
+      netByWallet.set(oldWalletId, round2((netByWallet.get(oldWalletId) ?? 0) - oldWalletDelta));
     }
-    if (expense.linkedTransactionId) {
+    if (newWalletId && newWalletDelta !== 0) {
+      netByWallet.set(newWalletId, round2((netByWallet.get(newWalletId) ?? 0) + newWalletDelta));
+    }
+    for (const [accountId, signedAmount] of netByWallet) {
+      if (signedAmount < 0) {
+        const wallet = walletOf(accountId);
+        if (wallet && -signedAmount - wallet.balance > MONEY_EPSILON) {
+          return { ok: false, message: `Insufficient funds in ${wallet.name}: available ${round2(wallet.balance).toLocaleString()}.` };
+        }
+      }
+    }
+    if (netByWallet.size > 0) {
+      applyDeltas([...netByWallet.entries()].map(([accountId, signedAmount]) => ({ accountId, signedAmount })));
+    }
+    const newDescription = patch.description?.trim() || expense.description;
+    const newDate = patch.date ? new Date(patch.date).toISOString() : expense.date;
+    const newIncludeInHistory = patch.includeInHistory ?? expense.includeInHistory;
+    let linkedTransactionId = expense.linkedTransactionId;
+    // Linked record: delta already handled above — only sync / create /
+    // remove in place, never re-apply.
+    if (newWalletAffected && expense.linkedTransactionId) {
       setTransactions((prev) =>
         prev.map((t) =>
           t.id === expense.linkedTransactionId
-            ? { ...t, amount: total, date: patch.date ? new Date(patch.date).toISOString() : t.date, updatedAt: new Date().toISOString() }
+            ? { ...t, title: `Group expense: ${newDescription} (${group.name})`, amount: total, date: newDate, accountId: newWalletId ?? t.accountId, includeInHistory: newIncludeInHistory, updatedAt: new Date().toISOString() }
             : t
         )
       );
+    } else if (newWalletAffected && !expense.linkedTransactionId && newWallet) {
+      const methodDetail = newWallet.paymentMethods?.[0] ?? defaultPaymentMethods(newWallet.name, newWallet.type)[0];
+      const txId = uid('tx');
+      const now = new Date().toISOString();
+      appendTransactionRecord({
+        id: txId,
+        title: `Group expense: ${newDescription} (${group.name})`,
+        amount: total,
+        type: 'expense',
+        mainCategory: 'OTHERS',
+        category: `Group • ${group.name}`,
+        date: newDate,
+        paymentMethod: mapMethodToLegacy(methodDetail),
+        paymentMethodDetail: methodDetail,
+        accountId: newWallet.id,
+        excludeFromTotals: true,
+        walletDeltaApplied: true,
+        includeInHistory: newIncludeInHistory,
+        relatedId: group.id,
+        notes: expense.notes,
+        createdAt: now,
+        updatedAt: now,
+      });
+      linkedTransactionId = txId;
+    } else if (!newWalletAffected && expense.linkedTransactionId) {
+      const linkedId = expense.linkedTransactionId;
+      setTransactions((prev) => prev.filter((t) => t.id !== linkedId));
+      linkedTransactionId = undefined;
     }
     setBorrowLendGroups((prev) =>
       prev.map((g) =>
@@ -2591,13 +2719,17 @@ export const FinancialProvider: React.FC<{ children: ReactNode }> = ({ children 
                 x.id === expenseId
                   ? {
                       ...x,
-                      description: patch.description?.trim() || x.description,
+                      description: newDescription,
                       totalAmount: total,
                       payerPersonId: patch.payerPersonId ?? x.payerPersonId,
                       mode: patch.mode ?? x.mode,
                       splits,
-                      date: patch.date ? new Date(patch.date).toISOString() : x.date,
+                      date: newDate,
+                      walletAffected: newWalletAffected,
+                      walletId: newWalletId,
                       walletDelta: newWalletDelta,
+                      linkedTransactionId,
+                      includeInHistory: newIncludeInHistory,
                     }
                   : x
               ),
