@@ -51,7 +51,7 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
         with:
-          packages: platform-tools platforms;android-34 platforms;android-35 build-tools;34.0.0 build-tools;35.0.0
+          packages: platform-tools platforms;android-34 platforms;android-35 build-tools;34.1.0 build-tools;35.0.0
 
       - name: Install dependencies
         run: npm ci || npm install
@@ -77,10 +77,10 @@ jobs:
           npx cap sync
           node scripts/apply-android-assets.mjs
 
-      - name: Set Android version 4.0.0
+      - name: Set Android version 4.1.0
         run: |
-          sed -i 's/^        versionCode .*/        versionCode 40000/' android/app/build.gradle
-          sed -i 's/^        versionName .*/        versionName "4.0.0"/' android/app/build.gradle
+          sed -i 's/^        versionCode .*/        versionCode 41000/' android/app/build.gradle
+          sed -i 's/^        versionName .*/        versionName "4.1.0"/' android/app/build.gradle
           grep -n -E "versionCode|versionName" android/app/build.gradle
           grep -n "applicationId" android/app/build.gradle
 
