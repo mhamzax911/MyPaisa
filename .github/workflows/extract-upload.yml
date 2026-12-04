@@ -1,0 +1,43 @@
+name: Extract v4.1.0 upload
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  extract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Extract uploaded zip and replace tree
+        run: |
+          set -euxo pipefail
+          ls -la
+          ZIP=$(ls *.zip | head -n 1)
+          echo "ZIP=$ZIP"
+          cp .github/workflows/publish-release.yml /tmp/publish-release.yml
+          mkdir -p /tmp/extracted
+          unzip -o "$ZIP" -d /tmp/extracted
+          find /tmp/extracted -maxdepth 2 | head -n 100
+          SRC=/tmp/extracted
+          if [ ! -f "$SRC/package.json" ]; then
+            SRC=$(dirname "$(find /tmp/extracted -maxdepth 3 -name package.json | head -n 1)")
+          fi
+          echo "SRC=$SRC"
+          test -f "$SRC/package.json"
+          grep '"version"' "$SRC/package.json"
+          find . -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+          cp -a "$SRC"/. .
+          rm -rf __MACOSX
+          mkdir -p .github/workflows
+          cp /tmp/publish-release.yml .github/workflows/publish-release.yml
+          test -f src/lib/backupCrypto.ts
+          test -f src/lib/version.ts
+          grep -n 41000 .github/workflows/build-apk.yml
+          grep -n '4.1.0' .github/workflows/build-apk.yml
+          ls -la
+          git status --short
+          git add -A
+          git config user.name "mhamzax911"
+          git config user.email "291140315+mhamzax911@users.noreply.github.com"
+          git commit -m "MyPaisa v4.1.0"
+          git push origin main
