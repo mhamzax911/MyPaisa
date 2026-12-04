@@ -57,8 +57,8 @@ export const AuthModal: React.FC = () => {
   const [avatarUrl, setAvatarUrl] = useState(PRESET_AVATARS[0]);
   const [customAvatarInput, setCustomAvatarInput] = useState('');
   
-  // OTP Verification State
-  const [isOtpSending, setIsOtpSending] = useState(false);
+  // Profile creation state (no email verification exists — see handleCreateProfile).
+  const [isCreating, setIsCreating] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
 
@@ -132,7 +132,7 @@ export const AuthModal: React.FC = () => {
    * sent and nothing is synced. The email address is stored only so the
    * Settings screen can pre-fill it when you email yourself a backup.
    */
-  const handleInitiateOtp = (e: React.FormEvent) => {
+  const handleCreateProfile = (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg('');
 
@@ -169,9 +169,12 @@ export const AuthModal: React.FC = () => {
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-md p-4 animate-in fade-in duration-200">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-md p-4 animate-in fade-in duration-200"
+      style={{ paddingTop: 'max(1rem, env(safe-area-inset-top))', paddingBottom: 'max(1rem, env(safe-area-inset-bottom))' }}
+    >
       <div
-        className={`w-full max-w-lg rounded-[2.5rem] border shadow-2xl overflow-hidden transition-all ${
+        className={`max-h-[calc(100dvh-2rem)] w-full max-w-lg overflow-y-auto rounded-[2.5rem] border shadow-2xl transition-all ${
           isDark
             ? 'bg-[#131316] border-zinc-800 text-zinc-100'
             : 'bg-[#F8FAFC] border-slate-200 text-slate-800 shadow-xl'
@@ -187,7 +190,7 @@ export const AuthModal: React.FC = () => {
             </div>
             <div>
               <h3 className="text-base font-bold tracking-tight">Device Profile</h3>
-              <p className="text-xs text-zinc-500">Local profiles stored on this device only</p>
+              <p className="text-xs text-zinc-500">Local profiles stored on this device only. All profiles share one ledger — switching profiles does not separate your records.</p>
             </div>
           </div>
           <button
@@ -223,10 +226,12 @@ export const AuthModal: React.FC = () => {
                     <span className="font-bold text-sm">{userProfile.name}</span>
                     <span className="text-xs opacity-75 font-mono">@{userProfile.username || 'alex_rivers'}</span>
                   </div>
-                  <p className="text-[11px] opacity-80 flex items-center gap-1">
-                    <CheckCircle2 className="h-3 w-3 text-emerald-500" />
-                    Verified Email: {userProfile.email}
-                  </p>
+                  {userProfile.email && (
+                    <p className="text-[11px] opacity-80 flex items-center gap-1">
+                      <Mail className="h-3 w-3 text-emerald-500" />
+                      Email: {userProfile.email} (not verified — stored only to pre-fill backups)
+                    </p>
+                  )}
                 </div>
               </div>
               <button
@@ -282,7 +287,7 @@ export const AuthModal: React.FC = () => {
 
           {/* Sign Up Form */}
           {mode === 'signup' ? (
-              <form onSubmit={handleInitiateOtp} className="flex flex-col gap-4">
+              <form onSubmit={handleCreateProfile} className="flex flex-col gap-4">
                 {/* Display Name */}
                 <div>
                   <label className="text-xs font-semibold text-zinc-500 mb-1 block">Display Name *</label>
@@ -323,7 +328,7 @@ export const AuthModal: React.FC = () => {
                   </div>
                 </div>
 
-                {/* Email Input for OTP Verification */}
+                {/* Email input (optional, never verified) */}
                 <div>
                   <label className="text-xs font-semibold text-zinc-500 mb-1 block">Email Address (optional, used to pre-fill backups)</label>
                   <div className="relative">
@@ -364,18 +369,18 @@ export const AuthModal: React.FC = () => {
                   </div>
                 </div>
 
-                {/* Submit to Request OTP */}
+                {/* Submit to create the profile (local only — no email is sent) */}
                 <button
                   type="submit"
-                  disabled={isOtpSending}
+                  disabled={isCreating}
                   className="mt-2 w-full py-3.5 rounded-2xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-bold text-sm shadow-lg shadow-emerald-500/20 transition-all active:scale-[0.98] flex items-center justify-center gap-2"
                 >
-                  {isOtpSending ? (
+                  {isCreating ? (
                     <RefreshCw className="h-4 w-4 animate-spin" />
                   ) : (
                     <Send className="h-4 w-4" />
                   )}
-                  {isOtpSending ? 'Creating...' : 'Create Profile'}
+                  {isCreating ? 'Creating...' : 'Create Profile'}
                 </button>
               </form>
           ) : (

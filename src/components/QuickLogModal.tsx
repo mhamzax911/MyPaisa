@@ -11,6 +11,8 @@ import {
   Tag
 } from 'lucide-react';
 import { MainCategory } from '../types';
+import { PersonPicker } from './PersonPicker';
+import { parseAmountInput } from '../lib/money';
 import { useModalBack } from '../lib/modalStack';
 
 export const QuickLogModal: React.FC = () => {
@@ -30,6 +32,10 @@ export const QuickLogModal: React.FC = () => {
   const [category, setCategory] = useState<MainCategory>('Food & Living');
   const [notes, setNotes] = useState('');
   const [accountId, setAccountId] = useState('');
+  const [includeInHistory, setIncludeInHistory] = useState(true);
+  const [affectsWallet, setAffectsWallet] = useState(true);
+  const [quickPersonId, setQuickPersonId] = useState<string | null>(null);
+  const [formError, setFormError] = useState('');
   const [toastMessage, setToastMessage] = useState('');
 
   // P2 hardware Back closes this modal only, returning to the same tab.
@@ -43,8 +49,12 @@ export const QuickLogModal: React.FC = () => {
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const parsedAmount = parseFloat(amount);
-    if (isNaN(parsedAmount) || parsedAmount <= 0) return;
+    setFormError('');
+    const parsedAmount = parseAmountInput(amount);
+    if (parsedAmount === null || parsedAmount <= 0) {
+      setFormError('Enter an amount greater than zero.');
+      return;
+    }
 
     const wallet = accounts.find((a) => a.id === accountId);
     addQuickPendingTransaction(
@@ -53,7 +63,13 @@ export const QuickLogModal: React.FC = () => {
       type,
       category,
       notes.trim() || undefined,
-      { accountId: accountId || undefined, paymentMethodDetail: wallet?.paymentMethods?.[0] }
+      {
+        accountId: affectsWallet ? accountId || undefined : undefined,
+        paymentMethodDetail: wallet?.paymentMethods?.[0],
+        includeInHistory,
+        affectsWallet,
+        personId: quickPersonId ?? undefined,
+      }
     );
 
     setToastMessage('Transaction logged! Added to Pending Verification Queue.');
@@ -144,8 +160,7 @@ export const QuickLogModal: React.FC = () => {
             <div className="relative">
               <span className="absolute left-4 top-3 text-lg font-bold text-zinc-400">{userProfile.currencySymbol}</span>
               <input inputMode="decimal" enterKeyHint="done"
-                type="number"
-                step="0.01"
+                type="text"
                 required
                 value={amount}
                 onChange={(e) => setAmount(e.target.value)}
@@ -208,6 +223,29 @@ export const QuickLogModal: React.FC = () => {
               )}
             </select>
           </div>
+
+          <PersonPicker
+            value={quickPersonId}
+            label="Person (optional)"
+            allowNone
+            noneLabel="No person"
+            placeholder="No person"
+            onChange={(id) => setQuickPersonId(id)}
+          />
+
+          {/* Both flags, editable here and again at approval (P1-8). */}
+          <div className={`flex flex-col gap-2.5 rounded-xl border p-3 ${isDark ? 'border-zinc-800 bg-zinc-900/60' : 'border-slate-300 bg-slate-100/60'}`}>
+            <label className="flex cursor-pointer items-start gap-2 text-xs font-semibold text-zinc-400">
+              <input type="checkbox" checked={includeInHistory} onChange={(e) => setIncludeInHistory(e.target.checked)} className="mt-0.5 h-4 w-4 shrink-0 rounded" />
+              <span>Add to history<span className="block text-[11px] font-normal text-zinc-500">Off hides it from History/timelines only — totals stay the same.</span></span>
+            </label>
+            <label className="flex cursor-pointer items-start gap-2 text-xs font-semibold text-zinc-400">
+              <input type="checkbox" checked={affectsWallet} onChange={(e) => setAffectsWallet(e.target.checked)} className="mt-0.5 h-4 w-4 shrink-0 rounded" />
+              <span>Affects wallet balance<span className="block text-[11px] font-normal text-zinc-500">Off = ledger-only at approval; no balance change.</span></span>
+            </label>
+          </div>
+
+          {formError && <p className="text-xs font-semibold text-rose-500" role="alert">{formError}</p>}
 
           {/* Wallet (optional — the wallet's first method is used, never a hardcoded Cash) */}
           {accounts.length > 0 && (

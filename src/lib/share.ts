@@ -11,6 +11,22 @@ export interface ShareResult {
   message: string;
 }
 
+/** Filenames built from user-typed names (D18): strip path separators and control characters so a group/person name can never escape the download name. */
+export function sanitizeFilename(name: string, fallback = 'mypaisa-export'): string {
+  const cleaned = name
+    .replace(/[<>:"/\\|?*\u0000-\u001f]/g, '-')
+    .replace(/\s+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 80);
+  return cleaned || fallback;
+}
+
+/** Direct .txt/.json/.csv download (per-person export). Returns false when the download could not start. */
+export function downloadTextFile(text: string, filename: string): boolean {
+  return downloadText(text, sanitizeFilename(filename));
+}
+
 function downloadText(text: string, filename: string): boolean {
   try {
     const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
@@ -29,6 +45,7 @@ function downloadText(text: string, filename: string): boolean {
 }
 
 export async function shareText(title: string, text: string, filename: string): Promise<ShareResult> {
+  filename = sanitizeFilename(filename);
   try {
     const nav = navigator as Navigator & { canShare?: (d: ShareData) => boolean };
     if (typeof navigator.share === 'function' && (!nav.canShare || nav.canShare({ text }))) {

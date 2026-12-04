@@ -60,16 +60,16 @@ async function main(): Promise<void> {
   check('lock cleared after success reset', !isPinLocked());
 
   console.log('P0 checks: backup validation');
-  check('invalid JSON rejected', freshEngine().importBackupJSON('{nope').ok === false);
-  const wrongSchema = freshEngine().importBackupJSON(JSON.stringify({ schemaVersion: 99, transactions: [] }));
+  check('invalid JSON rejected', (await freshEngine().importBackupJSON('{nope')).ok === false);
+  const wrongSchema = await freshEngine().importBackupJSON(JSON.stringify({ schemaVersion: 99, transactions: [] }));
   check('schema version 99 rejected with specific message', !wrongSchema.ok && wrongSchema.message.includes('99'));
-  const stringSchema = freshEngine().importBackupJSON(JSON.stringify({ schemaVersion: '2', transactions: [] }));
+  const stringSchema = await freshEngine().importBackupJSON(JSON.stringify({ schemaVersion: '2', transactions: [] }));
   check('string schema version rejected', !stringSchema.ok);
-  const wrongApp = freshEngine().importBackupJSON(JSON.stringify({ appName: 'OtherApp', transactions: [] }));
+  const wrongApp = await freshEngine().importBackupJSON(JSON.stringify({ appName: 'OtherApp', transactions: [] }));
   check('wrong appName rejected', !wrongApp.ok && wrongApp.message.includes('OtherApp'));
-  const noRecords = freshEngine().importBackupJSON(JSON.stringify({ appName: 'My Paisa', schemaVersion: 2 }));
+  const noRecords = await freshEngine().importBackupJSON(JSON.stringify({ appName: 'My Paisa', schemaVersion: 2 }));
   check('file with no records rejected', !noRecords.ok && noRecords.message.includes('No My Paisa records'));
-  const badShape = freshEngine().importBackupJSON(JSON.stringify({ transactions: 'not-an-array' }));
+  const badShape = await freshEngine().importBackupJSON(JSON.stringify({ transactions: 'not-an-array' }));
   check('non-array store rejected, nothing written', !badShape.ok && badShape.message.includes('transactions'));
   const direct = validateBackupObject({ schemaVersion: 3, transactions: [{ id: 'x', title: 'T', amount: 1, type: 'income', mainCategory: 'Income', category: 'Income', date: '2026-12-01' }] });
   check('v3 shape validates', direct.ok === true);
@@ -78,7 +78,7 @@ async function main(): Promise<void> {
   const fixturePath = new URL('./fixtures/v2-backup.json', import.meta.url);
   const fixture = readFileSync(fixturePath, 'utf8');
   const engine = freshEngine();
-  const result = engine.importBackupJSON(fixture);
+  const result = await engine.importBackupJSON(fixture);
   // Valid records: 2 tx + 1 budget + 1 goal + 1 borrowLend + 2 bills +
   // 1 memory + 1 account + 1 tracked item + 2 financial accounts = 12.
   // The corrupt transaction is skipped.
@@ -115,12 +115,12 @@ async function main(): Promise<void> {
 
   console.log('P0 checks: secret preservation on import');
   engine.saveUserProfile({ ...DEFAULT_PROFILE, pinHash: 'keepme-hash', geminiApiKey: 'keepme-key', isPinProtected: true });
-  const preserved = engine.importBackupJSON(fixture);
+  const preserved = await engine.importBackupJSON(fixture);
   check('import with secrets present still ok', preserved.ok, preserved.message);
   const afterPreserve = await engine.loadAllData();
   check('current PIN hash kept across normal restore', afterPreserve.userProfile.pinHash === 'keepme-hash');
   check('current Gemini key kept across normal restore', afterPreserve.userProfile.geminiApiKey === 'keepme-key');
-  const noPreserve = engine.importBackupJSON(fixture, { preserveLocalSecrets: false });
+  const noPreserve = await engine.importBackupJSON(fixture, { preserveLocalSecrets: false });
   check('lock-screen restore ok', noPreserve.ok, noPreserve.message);
   const afterClear = await engine.loadAllData();
   check('lock-screen restore clears PIN hash', !afterClear.userProfile.pinHash);
@@ -147,8 +147,8 @@ async function main(): Promise<void> {
   );
   check('earlier-month bill resets', bills[0].isPaid === false);
   check('this-month bill stays paid', bills[1].isPaid === true);
-  check('bill without lastPaidDate untouched', bills[2].isPaid === true);
-  check('bill with unparseable date untouched', bills[3].isPaid === true);
+  check('bill without lastPaidDate resets to unpaid (v4.2 P1-16)', bills[2].isPaid === false);
+  check('bill with unparseable date resets to unpaid (v4.2 P1-16)', bills[3].isPaid === false);
   check('unpaid bill untouched', bills[4].isPaid === false);
 
   console.log(`\n${checks - failures}/${checks} checks passed.`);

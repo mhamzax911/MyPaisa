@@ -19,6 +19,7 @@ import {
   BorrowLendPersonEntry,
   BorrowLendGroup,
   GroupExpense,
+  GroupSettlement,
   CategoryDefinition,
   UserProfile,
   FixedObligation,
@@ -39,19 +40,33 @@ import { DEFAULT_PROFILE, legacyPinCodeOf } from '../database/indexed_db';
 import { uid } from '../lib/id';
 import {
   MONEY_EPSILON,
+  applySettlementsToBalances,
   capRepayment,
   defaultPaymentMethods,
   entryDelta,
+  groupMemberBalances,
   isSettled,
   mapMethodToLegacy,
   moneyEqual,
+  normalizeGroupName,
   normalizePaymentMethods,
   normalizePersonName,
+  optimalSettlement,
+  paidResidualWarning,
   personNet,
   replaySignedDeltas,
   round2,
+  validateGroupSplits,
   validateTransfer,
 } from '../lib/money';
+import { normalizeGroups } from '../lib/groups';
+import {
+  aggregatePersonRecords,
+  createOrSelectPerson,
+  mergeDuplicatePersons,
+  repointPersonIds,
+  type PersonAggregate,
+} from '../lib/persons';
 import { findDefinition, mainNames, seedCategories, subNames } from '../lib/categories';
 import { createTabScrollStore, currentScrollY, popTab, pushTab } from '../lib/navigation';
 import {
@@ -98,6 +113,7 @@ import {
   buildOfflineInsight,
   callAiProvider,
   classifyAiError,
+  parseAiInsightJson,
   resolveAiConfig,
   type OfflineInsightInput,
 } from '../lib/aiClient';
@@ -199,7 +215,12 @@ interface FinancialContextType {
   flushNow: () => Promise<void>;
 
   // Actions - Tab Navigation
+  /** 'ai' is accepted as an alias for 'ai_assistant' (P0-4: the Dashboard button used 'ai'). */
   setActiveTab: (tab: string) => void;
+  /** Person id a view asked to open (TransactionsView → person detail). BorrowLendView consumes it. */
+  requestedPersonId: string | null;
+  openPersonDetail: (personId: string) => void;
+  clearRequestedPerson: () => void;
   /** Pop the tab stack to the previous tab. False when already at the root (Dashboard). */
   goBack: () => boolean;
   /** True when the tab stack has somewhere to go back to. */
@@ -215,19 +236,22 @@ interface FinancialContextType {
   consumePendingScroll: () => PendingTabScroll | null;
 
   // Actions - Transactions & Pending Actions
-  addTransaction: (tx: Omit<Transaction, 'id' | 'createdAt' | 'updatedAt'>) => void;
+  /** Returns ok:false with a message when blocked (e.g. insufficient funds) — callers must not close the form on failure. */
+  addTransaction: (tx: Omit<Transaction, 'id' | 'createdAt' | 'updatedAt'>) => { ok: boolean; message: string };
   addQuickPendingTransaction: (
     title: string,
     amount: number,
     type: 'income' | 'expense',
     category?: MainCategory | string,
     notes?: string,
-    opts?: { accountId?: string; paymentMethodDetail?: string }
+    opts?: { accountId?: string; paymentMethodDetail?: string; includeInHistory?: boolean; affectsWallet?: boolean; personId?: string }
   ) => void;
-  approvePendingTransaction: (id: string, updatedFields?: Partial<Transaction>) => void;
+  /** False when approval was blocked (e.g. insufficient funds) — the record stays pending. */
+  approvePendingTransaction: (id: string, updatedFields?: Partial<Transaction>) => boolean;
   rejectPendingTransaction: (id: string) => void;
   deleteTransaction: (id: string) => void;
-  updateTransaction: (tx: Transaction) => void;
+  /** Returns ok:false with a message when the edit was blocked (e.g. insufficient funds) — the record is left unchanged. */
+  updateTransaction: (tx: Transaction) => { ok: boolean; message: string };
 
   // Actions - Accounts & Sync
   signUpAccount: (account: { name: string; username: string; email: string; avatarUrl: string }) => void;
@@ -281,15 +305,19 @@ interface FinancialContextType {
   addFixedObligation: (obl: Omit<FixedObligation, 'id' | 'isPaid'>) => void;
   updateFixedObligation: (obl: FixedObligation) => void;
   toggleFixedObligationPaid: (id: string) => void;
+  /** Mark a bill paid AND record the payment as an expense + wallet move (P1-16). The bare toggle stays a reminder-only action and says so in the UI. */
+  recordFixedObligationPayment: (id: string, opts: { accountId?: string; date?: string; affectsWallet: boolean }) => { ok: boolean; message: string };
   deleteFixedObligation: (id: string) => void;
 
   // Actions - Budgets
-  setBudget: (category: MainCategory | string, limitAmount: number, alertThresholdPercent?: number) => void;
+  /** Period defaults to the existing budget's period on update, 'monthly' on create (P1-6). */
+  setBudget: (category: MainCategory | string, limitAmount: number, alertThresholdPercent?: number, period?: Budget['period']) => void;
   deleteBudget: (id: string) => void;
 
   // Actions - Savings Goals
   addGoal: (goal: Omit<SavingsGoal, 'id'>, walletOpts?: { affectsWallet?: boolean; accountId?: string; notes?: string }) => { ok: boolean; message: string };
-  updateGoal: (goal: SavingsGoal) => void;
+  /** Returns a warning when the new target is below the amount already saved (P1-11). */
+  updateGoal: (goal: SavingsGoal) => { ok: boolean; message: string; warning?: string };
   contributeToGoal: (
     goalId: string,
     amount: number,
@@ -300,7 +328,8 @@ interface FinancialContextType {
     amount: number,
     opts?: { affectsWallet?: boolean; accountId?: string; notes?: string }
   ) => { ok: boolean; message: string; applied: number };
-  deleteGoal: (id: string) => void;
+  /** Deleting a goal never silently loses wallet money: wallet-affected contributions are reversed and a compensating history record is written (P1-11). */
+  deleteGoal: (id: string, opts?: { returnToAccountId?: string }) => { ok: boolean; message: string; returned: number };
   deleteGoalContribution: (goalId: string, contributionId: string) => void;
 
   // Actions - Borrow & Lend (legacy item API — delegates to persons; prefer the person API)
@@ -329,15 +358,23 @@ interface FinancialContextType {
     patch: { amount?: number; date?: string; notes?: string; kind?: 'lent' | 'borrowed' | 'repayment' | 'waived'; affectsWallet?: boolean; walletId?: string; includeInHistory?: boolean }
   ) => { ok: boolean; message: string };
   deletePersonEntry: (personId: string, entryId: string) => void;
-  deleteBorrowLendPerson: (personId: string) => void;
+  /** Deleting a person with a non-zero group balance is blocked; with a zero balance, group membership is cleaned (no permanent "Removed member" ghosts) and splits can be re-linked to another person (D9). */
+  deleteBorrowLendPerson: (personId: string, opts?: { relinkToPersonId?: string }) => { ok: boolean; message: string };
+  /** Registry: find by normalised name or create (duplicate-name guard selects the existing person). Used by every "Add New Person" picker. */
+  ensurePerson: (name: string, phone?: string) => { personId: string; created: boolean };
+  /** Merge any duplicate-named persons now (also runs automatically on load/import). */
+  mergeDuplicatePersonsNow: () => number;
+  /** All records for one person across every module (person detail view + export + AI summary). */
+  personAggregateFor: (personId: string) => PersonAggregate | null;
   updateBorrowLendPerson: (personId: string, patch: { name?: string; phone?: string; notes?: string }) => { ok: boolean; message: string };
   personNetOf: (person: BorrowLendPerson) => number;
 
   // Actions - Borrow & Lend groups (P1)
+  /** Requires ≥ 2 distinct members after normalisation/dedupe (D22); names are normalised (D20). Double-submit guarded. */
   createGroup: (name: string, memberNames?: string[]) => { ok: boolean; message: string; groupId?: string };
   renameGroup: (groupId: string, name: string) => { ok: boolean; message: string };
   deleteGroup: (groupId: string) => void;
-  addGroupMember: (groupId: string, name: string) => { ok: boolean; message: string; personId?: string };
+  addGroupMember: (groupId: string, name: string, personIdArg?: string) => { ok: boolean; message: string; personId?: string };
   removeGroupMember: (groupId: string, personId: string) => { ok: boolean; message: string };
   addGroupExpense: (input: {
     groupId: string;
@@ -351,13 +388,20 @@ interface FinancialContextType {
     walletId?: string;
     notes?: string;
     includeInHistory?: boolean;
-  }) => { ok: boolean; message: string; expenseId?: string };
+  }) => { ok: boolean; message: string; expenseId?: string; warning?: string };
   updateGroupExpense: (
     groupId: string,
     expenseId: string,
-    patch: { description?: string; totalAmount?: number; payerPersonId?: string; mode?: 'equal' | 'daily'; splits?: { personId: string; amount: number; paid: number }[]; date?: string; affectsWallet?: boolean; walletId?: string; includeInHistory?: boolean }
-  ) => { ok: boolean; message: string };
+    patch: { description?: string; totalAmount?: number; payerPersonId?: string; mode?: 'equal' | 'daily'; splits?: { personId: string; amount: number; paid: number }[]; date?: string; affectsWallet?: boolean; walletId?: string; includeInHistory?: boolean; notes?: string }
+  ) => { ok: boolean; message: string; warning?: string };
   deleteGroupExpense: (groupId: string, expenseId: string) => void;
+  /** Record a settlement payment (D11): wallet-neutral, history-visible, applied in balances, excluded from expense totals. Returns a warning when the payment exceeds the payer's balance. */
+  recordGroupSettlement: (groupId: string, input: { fromPersonId: string; toPersonId: string; amount: number; date?: string; notes?: string; includeInHistory?: boolean }) => { ok: boolean; message: string; settlementId?: string };
+  deleteGroupSettlement: (groupId: string, settlementId: string) => void;
+  /** Per-person balances for a group (ALL expenses + settlements applied). Positive = owes money to the group. */
+  groupBalancesFor: (group: BorrowLendGroup) => { personId: string; balance: number }[];
+  /** Payment-minimal who-pays-whom for a group, after recorded settlements are applied (D16). */
+  groupSettlementsFor: (group: BorrowLendGroup) => { fromId: string; toId: string; amount: number }[];
 
   // Actions - Item Tracker extras
   updateTrackedItem: (id: string, patch: { name?: string; unit?: string }) => void;
@@ -375,14 +419,20 @@ interface FinancialContextType {
   importBackup: (
     jsonStr: string,
     opts?: { preserveLocalSecrets?: boolean }
-  ) => { ok: boolean; message: string; restored: number };
+  ) => Promise<{ ok: boolean; message: string; restored: number; counts?: { store: string; raw: number; valid: number; skipped: number; firstSkipReason: string | null }[] }>;
 
   // AI Assistant Integration
   aiInsight: AiInsight | null;
+  /** Last live-provider failure, in plain words (P1-6): the insight panel shows this instead of a bare "offline" label when a provider was tried and failed. Null when the offline engine was chosen / no key is configured. */
+  aiInsightError: string | null;
   aiChatMessages: ChatMessage[];
   isAiThinking: boolean;
   requestAiAnalysis: () => Promise<void>;
   sendAiChatMessage: (messageText: string) => Promise<void>;
+  /** Person-aware AI summary (P2-13): real aggregates + that person's records as provider context; plain record summary + "no key configured" when no provider is usable. Never invents data. */
+  requestPersonAiSummary: (personId: string) => Promise<{ ok: boolean; text: string; source: 'live' | 'offline' }>;
+  /** Last auto-sync failure (visible in Settings), or null. Auto-sync failures are never silent (P2). */
+  autoSyncError: string | null;
 }
 
 const FinancialContext = createContext<FinancialContextType | undefined>(undefined);
@@ -416,6 +466,9 @@ export const FinancialProvider: React.FC<{ children: ReactNode }> = ({ children 
 
   const navigateTo = useCallback(
     (tab: string) => {
+      // P0-4: 'ai' is an alias for the AI Assistant tab — callers that
+      // set 'ai' (e.g. the Dashboard button) must land on the assistant.
+      if (tab === 'ai') tab = 'ai_assistant';
       if (navStack[navStack.length - 1] === tab) return;
       // Record where the user was on the tab being left, BEFORE the
       // switch (window.scrollY still belongs to the old tab here).
@@ -428,7 +481,16 @@ export const FinancialProvider: React.FC<{ children: ReactNode }> = ({ children 
 
   const goBack = useCallback((): boolean => {
     const popped = popTab(navStack);
-    if (!popped) return false;
+    if (!popped) {
+      // P2: a Back press with an empty stack but a non-dashboard tab
+      // (e.g. after a deep link) must still land somewhere useful
+      // instead of doing nothing while a Back button is shown.
+      if (activeTab !== 'dashboard') {
+        setNavStack(['dashboard']);
+        return true;
+      }
+      return false;
+    }
     tabScrollRef.current.save(navStack[navStack.length - 1], currentScrollY());
     pendingScrollRef.current = {
       kind: 'restore',
@@ -487,8 +549,18 @@ export const FinancialProvider: React.FC<{ children: ReactNode }> = ({ children 
   const [isPendingReviewOpen, setIsPendingReviewOpen] = useState<boolean>(false);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState<boolean>(false);
 
+  // Person detail requested from another view (TransactionsView filter row).
+  const [requestedPersonId, setRequestedPersonId] = useState<string | null>(null);
+  const openPersonDetail = useCallback((personId: string) => {
+    setRequestedPersonId(personId);
+    navigateTo('borrow_lend');
+  }, [navigateTo]);
+  const clearRequestedPerson = useCallback(() => setRequestedPersonId(null), []);
+
   // AI State
   const [aiInsight, setAiInsight] = useState<AiInsight | null>(null);
+  const [aiInsightError, setAiInsightError] = useState<string | null>(null);
+  const [autoSyncError, setAutoSyncError] = useState<string | null>(null);
   const [aiChatMessages, setAiChatMessages] = useState<ChatMessage[]>([
     {
       id: uid('msg'),
@@ -512,8 +584,21 @@ export const FinancialProvider: React.FC<{ children: ReactNode }> = ({ children 
         setTransactions(data.transactions);
         setBudgets(data.budgets);
         setGoals(data.goals);
-        setBorrowLendPersons(data.borrowLendPersons ?? []);
-        setBorrowLendGroups(data.borrowLendGroups ?? []);
+        // P0-1: stored person entries may carry pre-v4.2 walletDelta
+        // values computed with the inverted sign (lending increased
+        // the wallet). Recompute them from the entry deltas so every
+        // stored delta matches deltaForTransaction — stored balances
+        // are never rewritten here, only the replayed deltas.
+        const healedPersons = (data.borrowLendPersons ?? []).map((person) => ({
+          ...person,
+          entries: replaySignedDeltas(person.entries),
+        }));
+        const { persons: mergedPersons, repoint } = mergeDuplicatePersons(healedPersons);
+        const healedGroups0 = normalizeGroups(data.borrowLendGroups ?? []);
+        const repointed = repointPersonIds(healedGroups0, data.transactions, repoint);
+        setBorrowLendPersons(mergedPersons);
+        setBorrowLendGroups(repointed.groups);
+        setTransactions(repointed.transactions);
         setCategories(data.categories && data.categories.length > 0 ? data.categories : seedCategories());
         setFixedObligations(data.fixedObligations ?? []);
         setMemories(data.memories ?? []);
@@ -605,21 +690,67 @@ export const FinancialProvider: React.FC<{ children: ReactNode }> = ({ children 
           if (mod.supabaseConfigError(profile) !== null) return;
           const sessionUser = await mod.getSupabaseSessionUser(profile);
           if (!sessionUser) return;
-          const json = await repo.exportBackup();
-          if (!mod.isLocalDirty(json)) return;
-          const result = await mod.uploadSnapshot(profile, json);
-          if (result.ok) {
-            setUserProfile((prev) => ({ ...prev, lastSupabaseSyncAt: new Date().toISOString() }));
-          }
-        } catch {
-          /* Auto-sync failures are silent by design — Settings shows the
-             last-sync state and the user can retry with "Sync now". */
+          // P0-3(i): check remote FIRST and never silently overwrite
+          // remote changes; the in-flight lock stops manual + auto
+          // sync racing. Failures surface in Settings (autoSyncError)
+          // instead of failing silently.
+          await mod.withSyncLock(async () => {
+            const remote = await mod.downloadSnapshot(profile);
+            const json = await repo.exportBackup();
+            const dirty = mod.isLocalDirty(json);
+            const action = mod.decideSyncAction({
+              hasRemote: !!remote.remote,
+              remoteUpdatedAtMs: remote.remote ? new Date(remote.remote.updatedAt).getTime() : 0,
+              lastSyncAtMs: profile.lastSupabaseSyncAt ? new Date(profile.lastSupabaseSyncAt).getTime() : null,
+              localDirty: dirty,
+            });
+            if (action === 'upload') {
+              const result = await mod.uploadSnapshot(profile, json);
+              if (result.ok) {
+                setAutoSyncError(null);
+                setUserProfile((prev) => ({ ...prev, lastSupabaseSyncAt: new Date().toISOString() }));
+              } else {
+                setAutoSyncError(result.message);
+              }
+            } else if (action === 'download' || action === 'conflict') {
+              setAutoSyncError('Newer data is on the server. Open Settings → Sync now to review it — auto-sync never overwrites remote changes.');
+            }
+          });
+        } catch (e) {
+          setAutoSyncError(e instanceof Error ? e.message : 'Auto-sync failed.');
         }
       })();
     }, 30000);
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [transactions, budgets, goals, borrowLendPersons, borrowLendGroups, fixedObligations, memories, trackedItems, accounts, categories, userProfile]);
+
+  // P1-4: push the runtime Google OAuth client id into googleSync
+  // whenever the profile loads/changes (Settings stores it on-device).
+  useEffect(() => {
+    if (!hydratedRef.current) return;
+    void import('../lib/googleSync').then((mod) => {
+      mod.setGoogleClientId(userProfile.googleClientId);
+    });
+  }, [userProfile.googleClientId, userProfile.googleEmail]);
+
+  // P1-3: Supabase auth listener — sign-out/expiry on another tab or a
+  // refreshed session updates the UI without a reload.
+  useEffect(() => {
+    if (!hydratedRef.current) return;
+    let unsubscribe: (() => void) | undefined;
+    let cancelled = false;
+    void import('../lib/supabaseSync').then(async (mod) => {
+      const unsub = await mod.subscribeSupabaseAuth(userProfile, () => setAutoSyncError(null));
+      if (cancelled) unsub();
+      else unsubscribe = unsub;
+    });
+    return () => {
+      cancelled = true;
+      unsubscribe?.();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [userProfile.supabaseUrl, userProfile.supabaseAnonKey]);
 
   // Persist state changes. Every effect is gated on `hydratedRef` so that the
   // initial (empty) render can never overwrite what is on disk.
@@ -1199,6 +1330,18 @@ export const FinancialProvider: React.FC<{ children: ReactNode }> = ({ children 
   const walletOf = (id: string | undefined): FinancialAccount | undefined =>
     id ? accounts.find((a) => a.id === id) : undefined;
 
+  /** P1-1: would these signed moves overdraw any wallet? Returns the user-facing message, or null. */
+  const insufficientFundsMessage = (deltas: { accountId: string; signedAmount: number }[]): string | null => {
+    for (const d of deltas) {
+      if (d.signedAmount >= 0) continue;
+      const wallet = walletOf(d.accountId);
+      if (wallet && -d.signedAmount - wallet.balance > MONEY_EPSILON) {
+        return `Insufficient funds in ${wallet.name}: available ${round2(wallet.balance).toLocaleString()}.`;
+      }
+    }
+    return null;
+  };
+
   /** Signed wallet moves a record represents, at direction 1 (apply) or -1 (reverse). */
   const deltaForTransaction = (tx: Transaction, direction: 1 | -1): { accountId: string; signedAmount: number }[] => {
     const amt = round2(tx.amount) * direction;
@@ -1209,6 +1352,8 @@ export const FinancialProvider: React.FC<{ children: ReactNode }> = ({ children 
       return out;
     }
     if (!tx.accountId) return [];
+    // Ledger-only records (affectsWallet explicitly off) move no money.
+    if (tx.affectsWallet === false) return [];
     if (tx.type === 'income') return [{ accountId: tx.accountId, signedAmount: amt }];
     if (tx.type === 'expense') return [{ accountId: tx.accountId, signedAmount: -amt }];
     if ((tx.type === 'borrow' || tx.type === 'lend') && tx.affectsWallet) {
@@ -1229,9 +1374,9 @@ export const FinancialProvider: React.FC<{ children: ReactNode }> = ({ children 
   };
 
   // Action Implementations
-  const addTransaction = (txData: Omit<Transaction, 'id' | 'createdAt' | 'updatedAt'>) => {
+  const addTransaction = (txData: Omit<Transaction, 'id' | 'createdAt' | 'updatedAt'>): { ok: boolean; message: string } => {
     const amount = round2(txData.amount);
-    if (!Number.isFinite(amount) || amount <= 0) return;
+    if (!Number.isFinite(amount) || amount <= 0) return { ok: false, message: 'Enter an amount greater than zero.' };
     const now = new Date().toISOString();
     const newTx: Transaction = {
       ...txData,
@@ -1248,6 +1393,9 @@ export const FinancialProvider: React.FC<{ children: ReactNode }> = ({ children 
         newTx.walletDeltaApplied = true;
       } else {
         const deltas = deltaForTransaction(newTx, 1);
+        // P1-1: plain expense add is guarded like every sibling path.
+        const blocked = insufficientFundsMessage(deltas);
+        if (blocked) return { ok: false, message: blocked };
         if (deltas.length > 0) {
           applyDeltas(deltas);
           newTx.walletDeltaApplied = true;
@@ -1255,6 +1403,7 @@ export const FinancialProvider: React.FC<{ children: ReactNode }> = ({ children 
       }
     }
     appendTransactionRecord(newTx);
+    return { ok: true, message: 'Record added.' };
   };
 
   const addQuickPendingTransaction = (
@@ -1263,7 +1412,7 @@ export const FinancialProvider: React.FC<{ children: ReactNode }> = ({ children 
     type: 'income' | 'expense',
     category?: MainCategory | string,
     notes?: string,
-    opts?: { accountId?: string; paymentMethodDetail?: string }
+    opts?: { accountId?: string; paymentMethodDetail?: string; includeInHistory?: boolean; affectsWallet?: boolean; personId?: string }
   ) => {
     const mainCat: MainCategory = (category as MainCategory) || (type === 'income' ? 'Income' : 'Food & Living');
     const wallet = walletOf(opts?.accountId);
@@ -1281,6 +1430,9 @@ export const FinancialProvider: React.FC<{ children: ReactNode }> = ({ children 
       paymentMethod: mapMethodToLegacy(methodDetail),
       paymentMethodDetail: methodDetail,
       accountId: opts?.accountId,
+      includeInHistory: opts?.includeInHistory,
+      affectsWallet: opts?.affectsWallet,
+      personId: opts?.personId,
       walletDeltaApplied: false,
       isPending: true,
       pendingNote: notes || 'Quick capture entry pending review & verification',
@@ -1290,17 +1442,20 @@ export const FinancialProvider: React.FC<{ children: ReactNode }> = ({ children 
     setTransactions((prev) => [newTx, ...prev]);
   };
 
-  const approvePendingTransaction = (id: string, updatedFields?: Partial<Transaction>) => {
+  const approvePendingTransaction = (id: string, updatedFields?: Partial<Transaction>): boolean => {
     const base = transactions.find((t) => t.id === id);
     // P1 fix: a record that is no longer pending must never apply its
     // delta again (the known approve-pending double-apply bug). The
     // op-key also guards a rapid double-tap before state settles.
-    if (!base || !base.isPending) return;
+    if (!base || !base.isPending) return false;
     const opKey = `approve:${id}`;
-    if (appliedOpsRef.current.has(opKey)) return;
-    appliedOpsRef.current.add(opKey);
+    if (appliedOpsRef.current.has(opKey)) return false;
     const merged: Transaction = { ...base, ...updatedFields, isPending: false };
     const deltas = deltaForTransaction(merged, 1);
+    // P1-1: approval is guarded — a blocked approval leaves the record
+    // pending (the caller shows the message) instead of overdrawing.
+    if (insufficientFundsMessage(deltas)) return false;
+    appliedOpsRef.current.add(opKey);
     if (deltas.length > 0) applyDeltas(deltas);
     setTransactions((prev) =>
       prev.map((t) => {
@@ -1316,6 +1471,7 @@ export const FinancialProvider: React.FC<{ children: ReactNode }> = ({ children 
         return t;
       })
     );
+    return true;
   };
 
   const rejectPendingTransaction = (id: string) => {
@@ -1629,19 +1785,19 @@ export const FinancialProvider: React.FC<{ children: ReactNode }> = ({ children 
       setBorrowLendPersons((prev) =>
         prev.map((p) => {
           if (p.id !== tx.relatedId) return p;
+          // P1-3/P1-5: survivors are replayed in DATE order through the
+          // single replay helper, recomputing signed + wallet deltas.
           const remaining = p.entries.filter((e) => e.id !== tx.linkedEntryId);
-          let net = 0;
-          const replayed = remaining.map((e) => {
-            const d = entryDelta(e.kind, e.amount, net);
-            net = round2(net + d);
-            return { ...e, signedDelta: d };
-          });
-          return { ...p, entries: replayed };
+          return { ...p, entries: replaySignedDeltas(remaining) };
         })
       );
     }
-    if (tx.type === 'transfer' && tx.relatedId) {
-      // Group-expense linked transfers (relatedId = group id) clear the link.
+    if (tx.relatedId) {
+      // P1-2: ANY group-linked record (expense history records are
+      // type 'expense' with relatedId = group id) clears the group link
+      // and wallet fields — previously only 'transfer' did, so deleting
+      // a group-expense history record left a stale link that could
+      // reverse the wallet move a second time on expense delete.
       setBorrowLendGroups((prev) =>
         prev.map((g) => ({
           ...g,
@@ -1654,20 +1810,33 @@ export const FinancialProvider: React.FC<{ children: ReactNode }> = ({ children 
     setTransactions((prev) => prev.filter((t) => t.id !== id));
   };
 
-  const updateTransaction = (updatedTx: Transaction) => {
+  const updateTransaction = (updatedTx: Transaction): { ok: boolean; message: string } => {
     const oldTx = transactions.find((t) => t.id === updatedTx.id);
-    if (!oldTx) return;
+    if (!oldTx) return { ok: false, message: 'Record not found.' };
     const next: Transaction = { ...updatedTx, amount: round2(updatedTx.amount) };
-    if (!Number.isFinite(next.amount) || next.amount <= 0) return;
+    if (!Number.isFinite(next.amount) || next.amount <= 0) return { ok: false, message: 'Enter an amount greater than zero.' };
     const opKey = `update-tx:${next.id}:${JSON.stringify(next)}`;
-    if (appliedOpsRef.current.has(opKey)) return;
+    if (appliedOpsRef.current.has(opKey)) return { ok: false, message: 'This edit is already being saved.' };
     appliedOpsRef.current.add(opKey);
     // Transfer edits must not overdraw: the reversal of the old transfer
     // returns its amount to the source first.
     if (next.type === 'transfer' && next.fromAccountId) {
       const source = accounts.find((a) => a.id === next.fromAccountId);
       const returned = oldTx.type === 'transfer' && oldTx.fromAccountId === next.fromAccountId ? oldTx.amount : 0;
-      if (source && next.amount - (source.balance + returned) > MONEY_EPSILON) return;
+      if (source && next.amount - (source.balance + returned) > MONEY_EPSILON) return { ok: false, message: `Insufficient funds in ${source.name}: available ${round2(source.balance + returned).toLocaleString()}.` };
+    }
+    // P1-1: non-transfer edits are guarded on the NET move (old reversal
+    // returns money first, so check the net delta against the balance).
+    if (next.type !== 'transfer' && !next.isPending && txDeltaWasApplied(oldTx)) {
+      // Net per wallet: the old reversal returns money first, so the
+      // guard must see the NET move (checking each delta alone would
+      // block affordable edits whose old record was large).
+      const netByWallet = new Map<string, number>();
+      for (const d of [...deltaForTransaction(oldTx, -1), ...deltaForTransaction(next, 1)]) {
+        netByWallet.set(d.accountId, round2((netByWallet.get(d.accountId) ?? 0) + d.signedAmount));
+      }
+      const blocked = insufficientFundsMessage([...netByWallet.entries()].map(([accountId, signedAmount]) => ({ accountId, signedAmount })));
+      if (blocked) return { ok: false, message: blocked };
     }
     if (!oldTx.isPending && txDeltaWasApplied(oldTx)) {
       applyDeltas(deltaForTransaction(oldTx, -1));
@@ -1681,6 +1850,25 @@ export const FinancialProvider: React.FC<{ children: ReactNode }> = ({ children 
       }
     }
     next.walletDeltaApplied = applied;
+    // P1-2/D21: editing a group-expense history record syncs the
+    // expense (total/date/notes/history flag) — the linked tx is the
+    // record the user edited, the expense must follow it.
+    if (next.relatedId && !next.linkedEntryId) {
+      setBorrowLendGroups((prev) =>
+        prev.map((g) =>
+          g.id === next.relatedId
+            ? {
+                ...g,
+                expenses: g.expenses.map((x) =>
+                  x.linkedTransactionId === next.id
+                    ? { ...x, totalAmount: next.amount, date: next.date, notes: next.notes, includeInHistory: next.includeInHistory, walletDelta: x.walletAffected ? -next.amount : 0 }
+                    : x
+                ),
+              }
+            : g
+        )
+      );
+    }
     // Keep a linked person entry in sync with its wallet record.
     if (next.linkedEntryId && next.relatedId) {
       setBorrowLendPersons((prev) =>
@@ -1698,6 +1886,7 @@ export const FinancialProvider: React.FC<{ children: ReactNode }> = ({ children 
     setTransactions((prev) =>
       prev.map((t) => (t.id === next.id ? { ...next, updatedAt: new Date().toISOString() } : t))
     );
+    return { ok: true, message: 'Record updated.' };
   };
 
   const saveCustomCategory = (categoryName: string) => {
@@ -1831,12 +2020,56 @@ export const FinancialProvider: React.FC<{ children: ReactNode }> = ({ children 
     setFixedObligations((prev) => prev.filter((o) => o.id !== id));
   };
 
-  const setBudget = (category: MainCategory | string, limitAmount: number, alertThresholdPercent = 80) => {
+  /**
+   * P1-16: mark a bill paid AND record the payment (expense + wallet
+   * move). The bare toggle stays a reminder-only action — the view
+   * offers this explicitly, and its copy says the toggle alone does
+   * not record a payment.
+   */
+  const recordFixedObligationPayment = (
+    id: string,
+    opts: { accountId?: string; date?: string; affectsWallet: boolean }
+  ): { ok: boolean; message: string } => {
+    const obl = fixedObligations.find((o) => o.id === id);
+    if (!obl) return { ok: false, message: 'Bill not found.' };
+    const amount = round2(obl.amount);
+    if (!Number.isFinite(amount) || amount <= 0) return { ok: false, message: 'This bill has no valid amount to record.' };
+    const wallet = walletOf(opts.accountId);
+    if (opts.affectsWallet && !wallet) return { ok: false, message: 'Pick the wallet the payment comes from.' };
+    if (opts.affectsWallet && wallet && amount - wallet.balance > MONEY_EPSILON) {
+      return { ok: false, message: `Insufficient funds in ${wallet.name}: available ${round2(wallet.balance).toLocaleString()}.` };
+    }
+    const now = new Date().toISOString();
+    const result = addTransaction({
+      title: obl.title,
+      amount,
+      type: 'expense',
+      mainCategory: obl.category as MainCategory,
+      category: obl.category,
+      date: opts.date ? new Date(opts.date).toISOString() : now,
+      paymentMethod: wallet ? mapMethodToLegacy(wallet.paymentMethods?.[0] ?? defaultPaymentMethods(wallet.name, wallet.type)[0]) : 'cash',
+      paymentMethodDetail: wallet ? wallet.paymentMethods?.[0] ?? defaultPaymentMethods(wallet.name, wallet.type)[0] : undefined,
+      accountId: opts.affectsWallet ? wallet?.id : undefined,
+      affectsWallet: opts.affectsWallet,
+      notes: `Fixed bill payment: ${obl.title}`,
+      createdAt: now,
+      updatedAt: now,
+    } as Omit<Transaction, 'id' | 'createdAt' | 'updatedAt'>);
+    if (!result.ok) return result;
+    setFixedObligations((prev) =>
+      prev.map((o) => (o.id === id ? { ...o, isPaid: true, lastPaidDate: now } : o))
+    );
+    return { ok: true, message: `Payment of ${amount.toLocaleString()} recorded for ${obl.title}.` };
+  };
+
+  const setBudget = (category: MainCategory | string, limitAmount: number, alertThresholdPercent = 80, period?: Budget['period']) => {
     setBudgets((prev) => {
       const existing = prev.find((b) => b.category === category);
       if (existing) {
+        // P1-6: an explicit period replaces it; otherwise the existing
+        // period is preserved (an edit must not silently reset it).
         return prev.map((b) =>
-          b.category === category ? { ...b, limitAmount, alertThresholdPercent } : b
+          b.category === category ? { ...b, limitAmount, alertThresholdPercent, period: period ?? b.period } : b
         );
       }
       const catSpent = transactions
@@ -1854,7 +2087,7 @@ export const FinancialProvider: React.FC<{ children: ReactNode }> = ({ children 
         category,
         limitAmount,
         spentAmount: catSpent,
-        period: 'monthly',
+        period: period ?? 'monthly',
         alertThresholdPercent,
       };
       return [...prev, newB];
@@ -1984,8 +2217,14 @@ export const FinancialProvider: React.FC<{ children: ReactNode }> = ({ children 
     return { ok: true, message: 'Goal created.' };
   };
 
-  const updateGoal = (goal: SavingsGoal) => {
+  const updateGoal = (goal: SavingsGoal): { ok: boolean; message: string; warning?: string } => {
+    const existing = goals.find((g) => g.id === goal.id);
+    const warning =
+      existing && round2(goal.targetAmount) < existing.currentAmount
+        ? `The new target (${round2(goal.targetAmount).toLocaleString()}) is below the amount already saved (${existing.currentAmount.toLocaleString()}). The saved money stays in the goal.`
+        : undefined;
     setGoals((prev) => prev.map((g) => (g.id === goal.id ? goal : g)));
+    return { ok: true, message: 'Goal updated.', warning };
   };
 
   const contributeToGoal = (goalId: string, amount: number, opts?: GoalWalletOpts) =>
@@ -2017,8 +2256,54 @@ export const FinancialProvider: React.FC<{ children: ReactNode }> = ({ children 
     );
   };
 
-  const deleteGoal = (id: string) => {
+  const deleteGoal = (id: string, opts?: { returnToAccountId?: string }): { ok: boolean; message: string; returned: number } => {
+    const goal = goals.find((g) => g.id === id);
+    if (!goal) return { ok: false, message: 'Goal not found.', returned: 0 };
+    // P1-11: deleting a goal never silently loses wallet money. Every
+    // wallet-affected contribution is reversed to its own wallet; if
+    // the caller chose a single return wallet, the net return goes
+    // there instead and a compensating history record is written so
+    // the ledger explains the money coming back.
+    const walletReturns = new Map<string, number>();
+    for (const c of goal.contributions ?? []) {
+      if (c.walletDeltaApplied && c.accountId && c.walletDelta) {
+        walletReturns.set(c.accountId, round2((walletReturns.get(c.accountId) ?? 0) - c.walletDelta));
+      }
+    }
+    let returned = 0;
+    const targetWallet = opts?.returnToAccountId ? walletOf(opts.returnToAccountId) : undefined;
+    if (targetWallet) {
+      returned = round2([...walletReturns.values()].reduce((a, b) => a + b, 0));
+      if (returned !== 0) applyDeltas([{ accountId: targetWallet.id, signedAmount: returned }]);
+    } else if (walletReturns.size > 0) {
+      returned = round2([...walletReturns.values()].reduce((a, b) => a + b, 0));
+      applyDeltas([...walletReturns.entries()].map(([accountId, signedAmount]) => ({ accountId, signedAmount })));
+    }
+    if (returned !== 0) {
+      const now = new Date().toISOString();
+      appendTransactionRecord({
+        id: uid('tx'),
+        title: `Goal deleted: ${goal.title} — saved money returned`,
+        amount: Math.abs(returned),
+        type: returned > 0 ? 'income' : 'expense',
+        mainCategory: 'OTHERS',
+        category: 'Savings • Goal deleted',
+        date: now,
+        paymentMethod: 'Cash',
+        accountId: targetWallet?.id,
+        walletDeltaApplied: true,
+        excludeFromTotals: true,
+        notes: `The goal "${goal.title}" was deleted; ${Math.abs(returned).toLocaleString()} was returned to ${targetWallet ? targetWallet.name : 'the original wallets'}.`,
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
     setGoals((prev) => prev.filter((g) => g.id !== id));
+    return {
+      ok: true,
+      message: returned !== 0 ? `Goal deleted. ${Math.abs(returned).toLocaleString()} was returned to the wallet.` : 'Goal deleted.',
+      returned,
+    };
   };
 
   /* ---------------------------------------------------------------- */
@@ -2136,7 +2421,12 @@ export const FinancialProvider: React.FC<{ children: ReactNode }> = ({ children 
     const wallet = walletOf(walletId);
     if (affectsWallet && !wallet) return { ok: false, message: 'Wallet not found.', personId, applied: 0 };
     const signedDelta = entryDelta(input.kind, applied, netBefore);
-    const walletDelta = affectsWallet ? signedDelta : 0;
+    // P0-1: the wallet moves OPPOSITE to the person's signed delta —
+    // lending money OUT drops the wallet, borrowing brings money IN.
+    // (replaySignedDeltas applies the same rule, so stored deltas and
+    // replayed deltas now agree; the old code used +signedDelta and
+    // lending inflated the wallet.)
+    const walletDelta = affectsWallet ? -signedDelta : 0;
     if (wallet && walletDelta < 0 && applied - wallet.balance > MONEY_EPSILON) {
       return {
         ok: false,
@@ -2222,6 +2512,26 @@ export const FinancialProvider: React.FC<{ children: ReactNode }> = ({ children 
     const newAmount = patch.amount !== undefined ? round2(patch.amount) : entry.amount;
     if (!Number.isFinite(newAmount) || newAmount <= 0) return { ok: false, message: 'Enter an amount greater than zero.' };
     const newKind = patch.kind ?? entry.kind;
+    // P1-4: repayments/waivers are capped at the outstanding balance
+    // exactly like the add path — an edit must not over-repay.
+    let cappedNote = '';
+    let finalAmount = newAmount;
+    if (newKind === 'repayment' || newKind === 'waived') {
+      const chronological = [...person.entries]
+        .filter((e) => e.id !== entryId)
+        .sort((a, b) => a.date.localeCompare(b.date));
+      let netBefore = 0;
+      for (const e of chronological) {
+        if (e.date.localeCompare(entry.date) >= 0) break;
+        netBefore = round2(netBefore + (e.signedDelta ?? entryDelta(e.kind, e.amount, netBefore)));
+      }
+      const { applied: capped, excess } = capRepayment(newAmount, netBefore);
+      if (capped <= 0) return { ok: false, message: 'This person is settled — there is nothing to repay or waive.' };
+      finalAmount = capped;
+      if (excess > MONEY_EPSILON) {
+        cappedNote = ` Capped at the outstanding ${finalAmount.toLocaleString()} — the extra ${excess.toLocaleString()} was not absorbed.`;
+      }
+    }
     // v4.1: the edit form may toggle the wallet flag. The OLD effect is
     // respected by the whole-list wallet diff below: replay recomputes
     // walletDelta from the NEW flag, the diff (after − before) reverses
@@ -2237,7 +2547,7 @@ export const FinancialProvider: React.FC<{ children: ReactNode }> = ({ children 
     const edited: BorrowLendPersonEntry = {
       ...entry,
       kind: newKind,
-      amount: newAmount,
+      amount: finalAmount,
       date: patch.date ? new Date(patch.date).toISOString() : entry.date,
       notes: patch.notes !== undefined ? patch.notes : entry.notes,
       walletAffected: newWalletAffected,
@@ -2264,7 +2574,7 @@ export const FinancialProvider: React.FC<{ children: ReactNode }> = ({ children 
       setTransactions((prev) =>
         prev.map((t) =>
           t.id === entry.linkedTransactionId
-            ? { ...t, amount: newAmount, date: newEntry.date, notes: newEntry.notes, accountId: newWalletId ?? t.accountId, includeInHistory: newEntry.includeInHistory, updatedAt: new Date().toISOString() }
+            ? { ...t, amount: finalAmount, date: newEntry.date, notes: newEntry.notes, accountId: newWalletId ?? t.accountId, includeInHistory: newEntry.includeInHistory, updatedAt: new Date().toISOString() }
             : t
         )
       );
@@ -2287,7 +2597,7 @@ export const FinancialProvider: React.FC<{ children: ReactNode }> = ({ children 
               : netBefore > 0
               ? `Repayment received from ${person.name}`
               : `Repayment paid to ${person.name}`,
-          amount: newAmount,
+          amount: finalAmount,
           type: newKind === 'lent' ? 'lend' : newKind === 'borrowed' ? 'borrow' : newKind === 'repayment' && netBefore < 0 ? 'lend' : 'borrow',
           mainCategory: 'Loans & Debts',
           category: 'Loans & Debts',
@@ -2315,7 +2625,7 @@ export const FinancialProvider: React.FC<{ children: ReactNode }> = ({ children 
     setBorrowLendPersons((prev) =>
       prev.map((p) => (p.id === personId ? { ...p, entries: finalEntries } : p))
     );
-    return { ok: true, message: 'Entry updated.' };
+    return { ok: true, message: `Entry updated.${cappedNote}` };
   };
 
   const deletePersonEntry = (personId: string, entryId: string) => {
@@ -2349,9 +2659,20 @@ export const FinancialProvider: React.FC<{ children: ReactNode }> = ({ children 
     );
   };
 
-  const deleteBorrowLendPerson = (personId: string) => {
+  const deleteBorrowLendPerson = (personId: string, opts?: { relinkToPersonId?: string }): { ok: boolean; message: string } => {
     const person = borrowLendPersons.find((p) => p.id === personId);
-    if (!person) return;
+    if (!person) return { ok: false, message: 'Person not found.' };
+    // D9: a person with a non-zero balance in ANY group cannot be
+    // deleted — deleting them would strand the balance as a permanent
+    // "Removed member" ghost. Settle (or record a settlement) first.
+    for (const g of borrowLendGroups) {
+      if (!g.memberIds.includes(personId)) continue;
+      const balance = groupBalancesFor(g).find((b) => b.personId === personId)?.balance ?? 0;
+      if (Math.abs(balance) >= MONEY_EPSILON) {
+        return { ok: false, message: `${person.name} still has a group balance of ${Math.abs(balance).toLocaleString()} in "${g.name}" — settle it first (Record payment) before deleting.` };
+      }
+    }
+    const relinkId = opts?.relinkToPersonId && borrowLendPersons.some((x) => x.id === opts.relinkToPersonId) ? opts.relinkToPersonId : undefined;
     // Reverse every wallet-affected entry once (grouped per wallet), and
     // drop their linked records without a second reversal.
     const byWallet = new Map<string, number>();
@@ -2368,7 +2689,62 @@ export const FinancialProvider: React.FC<{ children: ReactNode }> = ({ children 
     if (linkedIds.size > 0) {
       setTransactions((prev) => prev.filter((t) => !linkedIds.has(t.id)));
     }
+    // Clean removal from every group (no "Removed member" ghosts), or
+    // re-link their group history to the chosen same-name person.
+    setBorrowLendGroups((prev) =>
+      prev.map((g) => {
+        if (!g.memberIds.includes(personId) && !g.expenses.some((x) => x.splits.some((sp) => sp.personId === personId))) return g;
+        const memberIds = relinkId
+          ? g.memberIds.map((id) => (id === personId ? relinkId : id)).filter((id, i, arr) => arr.indexOf(id) === i)
+          : g.memberIds.filter((id) => id !== personId);
+        return {
+          ...g,
+          memberIds,
+          removedMemberIds: (g.removedMemberIds ?? []).filter((id) => id !== personId),
+          settlements: (g.settlements ?? []).map((st) => ({
+            ...st,
+            fromPersonId: st.fromPersonId === personId && relinkId ? relinkId : st.fromPersonId,
+            toPersonId: st.toPersonId === personId && relinkId ? relinkId : st.toPersonId,
+          })).filter((st) => relinkId || (st.fromPersonId !== personId && st.toPersonId !== personId)),
+          expenses: g.expenses.map((x) => ({
+            ...x,
+            payerPersonId: x.payerPersonId === personId && relinkId ? relinkId : x.payerPersonId,
+            splits: x.splits.map((sp) => (sp.personId === personId && relinkId ? { ...sp, personId: relinkId } : sp)),
+          })),
+        };
+      })
+    );
+    if (relinkId) {
+      // History person fields pointing at the deleted person follow the re-link.
+      setTransactions((prev) => prev.map((t) => (t.personId === personId ? { ...t, personId: relinkId } : t)));
+    }
     setBorrowLendPersons((prev) => prev.filter((p) => p.id !== personId));
+    return { ok: true, message: relinkId ? `${person.name} deleted; group history re-linked.` : `${person.name} deleted.` };
+  };
+
+  /** Registry entry point for every "Add New Person" picker (see PersonPicker). */
+  const ensurePerson = (name: string, phone?: string): { personId: string; created: boolean } => {
+    const { person, created } = createOrSelectPerson(borrowLendPersons, name, phone);
+    if (created) setBorrowLendPersons((prev) => [person, ...prev]);
+    return { personId: person.id, created };
+  };
+
+  /** Merge duplicate-named persons now; returns how many records were merged away. */
+  const mergeDuplicatePersonsNow = (): number => {
+    const { persons: merged, repoint, mergedCount } = mergeDuplicatePersons(borrowLendPersons);
+    if (mergedCount === 0) return 0;
+    const healed = repointPersonIds(borrowLendGroups, transactions, repoint);
+    setBorrowLendPersons(merged);
+    setBorrowLendGroups(healed.groups);
+    setTransactions(healed.transactions);
+    return mergedCount;
+  };
+
+  /** Person detail aggregation across all modules. */
+  const personAggregateFor = (personId: string): PersonAggregate | null => {
+    const person = borrowLendPersons.find((p) => p.id === personId);
+    if (!person) return null;
+    return aggregatePersonRecords(person, transactions, borrowLendGroups);
   };
 
   const updateBorrowLendPerson = (
@@ -2441,29 +2817,58 @@ export const FinancialProvider: React.FC<{ children: ReactNode }> = ({ children 
   /*  Borrow/lend groups (P1) — separate ledger from person nets      */
   /* ---------------------------------------------------------------- */
 
+  const lastGroupCreateRef = useRef<{ key: string; at: number } | null>(null);
   const createGroup = (name: string, memberNames?: string[]): { ok: boolean; message: string; groupId?: string } => {
-    const clean = name.trim();
+    const clean = normalizeGroupName(name);
     if (!clean) return { ok: false, message: 'Enter a group name.' };
-    if (borrowLendGroups.some((g) => g.name.trim().toLowerCase() === clean.toLowerCase())) {
+    if (clean.length > 60) return { ok: false, message: 'Group names are limited to 60 characters.' };
+    if (borrowLendGroups.some((g) => normalizeGroupName(g.name) === normalizeGroupName(clean))) {
       return { ok: false, message: `A group named "${clean}" already exists. Group names must be unique.` };
     }
-    const groupId = uid('grp');
+    // D10/D22: member names deduped by normalised name; a group needs
+    // at least two distinct members.
+    const seen = new Set<string>();
     const memberIds: string[] = [];
     for (const m of memberNames ?? []) {
-      if (m.trim()) memberIds.push(resolvePersonId(m));
+      const key = normalizePersonName(m);
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      memberIds.push(resolvePersonId(m));
     }
-    const group: BorrowLendGroup = { id: groupId, name: clean, memberIds, expenses: [], createdAt: new Date().toISOString() };
+    if (memberIds.length < 2) return { ok: false, message: 'A group needs at least 2 different members.' };
+    // D23: double-submit guard — an identical create within 1.5s is a
+    // double-tap, not a second group.
+    const guardKey = `${normalizeGroupName(clean)}|${memberIds.join(',')}`;
+    const last = lastGroupCreateRef.current;
+    if (last && last.key === guardKey && Date.now() - last.at < 1500) {
+      return { ok: false, message: 'Group is already being created.' };
+    }
+    lastGroupCreateRef.current = { key: guardKey, at: Date.now() };
+    const groupId = uid('grp');
+    const group: BorrowLendGroup = { id: groupId, name: clean, memberIds, expenses: [], settlements: [], createdAt: new Date().toISOString() };
     setBorrowLendGroups((prev) => [group, ...prev]);
     return { ok: true, message: 'Group created.', groupId };
   };
 
   const renameGroup = (groupId: string, name: string): { ok: boolean; message: string } => {
-    const clean = name.trim();
+    const group = borrowLendGroups.find((g) => g.id === groupId);
+    if (!group) return { ok: false, message: 'Group not found.' };
+    const clean = normalizeGroupName(name);
     if (!clean) return { ok: false, message: 'Enter a group name.' };
-    if (borrowLendGroups.some((g) => g.id !== groupId && g.name.trim().toLowerCase() === clean.toLowerCase())) {
+    if (clean.length > 60) return { ok: false, message: 'Group names are limited to 60 characters.' };
+    if (borrowLendGroups.some((g) => g.id !== groupId && normalizeGroupName(g.name) === normalizeGroupName(clean))) {
       return { ok: false, message: `A group named "${clean}" already exists. Group names must be unique.` };
     }
+    const oldName = group.name;
     setBorrowLendGroups((prev) => prev.map((g) => (g.id === groupId ? { ...g, name: clean } : g)));
+    // D13: linked history records follow the rename (title + category).
+    setTransactions((prev) =>
+      prev.map((t) =>
+        t.relatedId === groupId
+          ? { ...t, title: t.title.replace(`(${oldName})`, `(${clean})`), category: t.category === `Group • ${oldName}` ? `Group • ${clean}` : t.category }
+          : t
+      )
+    );
     return { ok: true, message: 'Group renamed.' };
   };
 
@@ -2483,10 +2888,10 @@ export const FinancialProvider: React.FC<{ children: ReactNode }> = ({ children 
     setBorrowLendGroups((prev) => prev.filter((g) => g.id !== groupId));
   };
 
-  const addGroupMember = (groupId: string, name: string): { ok: boolean; message: string; personId?: string } => {
+  const addGroupMember = (groupId: string, name: string, personIdArg?: string): { ok: boolean; message: string; personId?: string } => {
     const clean = name.trim();
-    if (!clean) return { ok: false, message: 'Enter a name.' };
-    const personId = resolvePersonId(clean);
+    if (!clean && !personIdArg) return { ok: false, message: 'Enter a name.' };
+    const personId = personIdArg ?? resolvePersonId(clean);
     const group = borrowLendGroups.find((g) => g.id === groupId);
     if (!group) return { ok: false, message: 'Group not found.' };
     if (group.memberIds.includes(personId)) return { ok: false, message: 'That person is already a member.' };
@@ -2501,13 +2906,67 @@ export const FinancialProvider: React.FC<{ children: ReactNode }> = ({ children 
   };
 
   const groupBalancesFor = (group: BorrowLendGroup): { personId: string; balance: number }[] => {
+    // D3: balances use ALL expenses (hidden-record contract) and apply
+    // recorded settlements. Positive = owes money to the group.
     const byId = new Map<string, number>();
+    for (const id of group.memberIds) byId.set(id, 0);
     for (const x of group.expenses) {
       for (const s of x.splits) {
         byId.set(s.personId, round2((byId.get(s.personId) ?? 0) + s.amount - s.paid));
       }
     }
-    return [...byId.entries()].map(([personId, balance]) => ({ personId, balance }));
+    const applied = applySettlementsToBalances(
+      [...byId.entries()].map(([personId, balance]) => ({ personId, balance })),
+      group.settlements ?? []
+    );
+    return applied;
+  };
+
+  /** Payment-minimal who-pays-whom for a group (D16), after settlements. */
+  const groupSettlementsFor = (group: BorrowLendGroup): { fromId: string; toId: string; amount: number }[] => {
+    // optimalSettlement's convention is debtor-positive (balance > 0
+    // = owes), which is exactly what groupBalancesFor returns.
+    return optimalSettlement(groupBalancesFor(group));
+  };
+
+  /** Record a settlement payment (D11). Wallet-neutral, history-visible, applied in balances. */
+  const recordGroupSettlement = (
+    groupId: string,
+    input: { fromPersonId: string; toPersonId: string; amount: number; date?: string; notes?: string; includeInHistory?: boolean }
+  ): { ok: boolean; message: string; settlementId?: string } => {
+    const group = borrowLendGroups.find((g) => g.id === groupId);
+    if (!group) return { ok: false, message: 'Group not found.' };
+    if (!group.memberIds.includes(input.fromPersonId) || !group.memberIds.includes(input.toPersonId)) {
+      return { ok: false, message: 'Both people must be group members.' };
+    }
+    if (input.fromPersonId === input.toPersonId) return { ok: false, message: 'A person cannot settle with themselves.' };
+    const amount = round2(input.amount);
+    if (!Number.isFinite(amount) || amount <= 0) return { ok: false, message: 'Enter an amount greater than zero.' };
+    const fromBalance = groupBalancesFor(group).find((b) => b.personId === input.fromPersonId)?.balance ?? 0;
+    const now = new Date().toISOString();
+    const settlement: GroupSettlement = {
+      id: uid('gst'),
+      date: input.date ? new Date(input.date).toISOString() : now,
+      fromPersonId: input.fromPersonId,
+      toPersonId: input.toPersonId,
+      amount,
+      notes: input.notes?.trim() || undefined,
+      includeInHistory: input.includeInHistory ?? true,
+      createdAt: now,
+    };
+    setBorrowLendGroups((prev) =>
+      prev.map((g) => (g.id === groupId ? { ...g, settlements: [...(g.settlements ?? []), settlement] } : g))
+    );
+    const warning = amount - fromBalance > MONEY_EPSILON
+      ? ` Note: this payment (${amount.toLocaleString()}) is more than ${borrowLendPersons.find((p) => p.id === input.fromPersonId)?.name ?? 'this person'} currently owes (${fromBalance.toLocaleString()}).`
+      : '';
+    return { ok: true, message: `Payment recorded.${warning}`, settlementId: settlement.id };
+  };
+
+  const deleteGroupSettlement = (groupId: string, settlementId: string) => {
+    setBorrowLendGroups((prev) =>
+      prev.map((g) => (g.id === groupId ? { ...g, settlements: (g.settlements ?? []).filter((st) => st.id !== settlementId) } : g))
+    );
   };
 
   const removeGroupMember = (groupId: string, personId: string): { ok: boolean; message: string } => {
@@ -2546,13 +3005,15 @@ export const FinancialProvider: React.FC<{ children: ReactNode }> = ({ children 
     walletId?: string;
     notes?: string;
     includeInHistory?: boolean;
-  }): { ok: boolean; message: string; expenseId?: string } => {
+  }): { ok: boolean; message: string; expenseId?: string; warning?: string } => {
     const group = borrowLendGroups.find((g) => g.id === input.groupId);
     if (!group) return { ok: false, message: 'Group not found.' };
     const total = round2(input.totalAmount);
     if (!Number.isFinite(total) || total <= 0) return { ok: false, message: 'Enter an amount greater than zero.' };
     if (!input.description.trim()) return { ok: false, message: 'Enter a description.' };
     if (!group.memberIds.includes(input.payerPersonId)) return { ok: false, message: 'The payer must be a group member.' };
+    const splitError = validateGroupSplits(input.splits, total, group.memberIds, input.payerPersonId);
+    if (splitError) return { ok: false, message: splitError };
     const splits: GroupExpense['splits'] = input.splits.map((s) => ({
       personId: s.personId,
       amount: round2(s.amount),
@@ -2600,6 +3061,7 @@ export const FinancialProvider: React.FC<{ children: ReactNode }> = ({ children 
       });
       applyDeltas([{ accountId: wallet.id, signedAmount: walletDelta }]);
     }
+    const residual = paidResidualWarning(input.splits, total);
     const expense: GroupExpense = {
       id: expenseId,
       date: input.date ? new Date(input.date).toISOString() : now,
@@ -2618,20 +3080,23 @@ export const FinancialProvider: React.FC<{ children: ReactNode }> = ({ children 
     setBorrowLendGroups((prev) =>
       prev.map((g) => (g.id === input.groupId ? { ...g, expenses: [expense, ...g.expenses] } : g))
     );
-    return { ok: true, message: 'Expense added.', expenseId };
+    return { ok: true, message: 'Expense added.', expenseId, warning: residual ?? undefined };
   };
 
   const updateGroupExpense = (
     groupId: string,
     expenseId: string,
-    patch: { description?: string; totalAmount?: number; payerPersonId?: string; mode?: 'equal' | 'daily'; splits?: { personId: string; amount: number; paid: number }[]; date?: string; affectsWallet?: boolean; walletId?: string; includeInHistory?: boolean }
-  ): { ok: boolean; message: string } => {
+    patch: { description?: string; totalAmount?: number; payerPersonId?: string; mode?: 'equal' | 'daily'; splits?: { personId: string; amount: number; paid: number }[]; date?: string; affectsWallet?: boolean; walletId?: string; includeInHistory?: boolean; notes?: string }
+  ): { ok: boolean; message: string; warning?: string } => {
     const group = borrowLendGroups.find((g) => g.id === groupId);
     const expense = group?.expenses.find((x) => x.id === expenseId);
     if (!group || !expense) return { ok: false, message: 'Expense not found.' };
     const total = patch.totalAmount !== undefined ? round2(patch.totalAmount) : expense.totalAmount;
     if (!Number.isFinite(total) || total <= 0) return { ok: false, message: 'Enter an amount greater than zero.' };
     const splits = (patch.splits ?? expense.splits).map((s) => ({ personId: s.personId, amount: round2(s.amount), paid: round2(s.paid) }));
+    const payerId = patch.payerPersonId ?? expense.payerPersonId;
+    const splitError = validateGroupSplits(splits, total, group.memberIds, payerId);
+    if (splitError) return { ok: false, message: splitError };
     const splitSum = round2(splits.reduce((s, x) => s + x.amount, 0));
     if (Math.abs(splitSum - total) > 0.01) {
       return { ok: false, message: `Splits add up to ${splitSum.toLocaleString()}, but the total is ${total.toLocaleString()}.` };
@@ -2670,6 +3135,8 @@ export const FinancialProvider: React.FC<{ children: ReactNode }> = ({ children 
     const newDescription = patch.description?.trim() || expense.description;
     const newDate = patch.date ? new Date(patch.date).toISOString() : expense.date;
     const newIncludeInHistory = patch.includeInHistory ?? expense.includeInHistory;
+    const newNotes = patch.notes !== undefined ? patch.notes.trim() || undefined : expense.notes;
+    const residual = paidResidualWarning(splits, total);
     let linkedTransactionId = expense.linkedTransactionId;
     // Linked record: delta already handled above — only sync / create /
     // remove in place, never re-apply.
@@ -2677,7 +3144,7 @@ export const FinancialProvider: React.FC<{ children: ReactNode }> = ({ children 
       setTransactions((prev) =>
         prev.map((t) =>
           t.id === expense.linkedTransactionId
-            ? { ...t, title: `Group expense: ${newDescription} (${group.name})`, amount: total, date: newDate, accountId: newWalletId ?? t.accountId, includeInHistory: newIncludeInHistory, updatedAt: new Date().toISOString() }
+            ? { ...t, title: `Group expense: ${newDescription} (${group.name})`, amount: total, date: newDate, accountId: newWalletId ?? t.accountId, includeInHistory: newIncludeInHistory, notes: newNotes, category: `Group • ${group.name}`, updatedAt: new Date().toISOString() }
             : t
         )
       );
@@ -2700,7 +3167,7 @@ export const FinancialProvider: React.FC<{ children: ReactNode }> = ({ children 
         walletDeltaApplied: true,
         includeInHistory: newIncludeInHistory,
         relatedId: group.id,
-        notes: expense.notes,
+        notes: newNotes,
         createdAt: now,
         updatedAt: now,
       });
@@ -2730,6 +3197,7 @@ export const FinancialProvider: React.FC<{ children: ReactNode }> = ({ children 
                       walletDelta: newWalletDelta,
                       linkedTransactionId,
                       includeInHistory: newIncludeInHistory,
+                      notes: newNotes,
                     }
                   : x
               ),
@@ -2737,7 +3205,7 @@ export const FinancialProvider: React.FC<{ children: ReactNode }> = ({ children 
           : g
       )
     );
-    return { ok: true, message: 'Expense updated.' };
+    return { ok: true, message: 'Expense updated.', warning: residual ?? undefined };
   };
 
   const deleteGroupExpense = (groupId: string, expenseId: string) => {
@@ -2774,12 +3242,15 @@ export const FinancialProvider: React.FC<{ children: ReactNode }> = ({ children 
    * (Settings does). Validation happens inside the storage engine
    * (validate-then-write); nothing is written for an invalid file.
    */
-  const importBackup = (
+  const importBackup = async (
     jsonStr: string,
     opts?: { preserveLocalSecrets?: boolean }
-  ) => {
+  ): Promise<{ ok: boolean; message: string; restored: number; counts?: { store: string; raw: number; valid: number; skipped: number; firstSkipReason: string | null }[] }> => {
     const preserveLocalSecrets = opts?.preserveLocalSecrets !== false;
-    const result = repo.importBackup(jsonStr, { preserveLocalSecrets });
+    // P0-2(v): awaited end-to-end — import writes + flush complete
+    // before the reload below reads, and failures are returned, never
+    // swallowed by an un-awaited promise.
+    const result = await repo.importBackup(jsonStr, { preserveLocalSecrets });
     if (result.ok) {
       if (!preserveLocalSecrets) {
         // Forgot-PIN restore: the old PIN/salt must not survive.
@@ -2789,21 +3260,29 @@ export const FinancialProvider: React.FC<{ children: ReactNode }> = ({ children 
         setPinLock(getPinLockState());
         setPinNeedsReset(false);
       }
-      repo.getInitialData().then((data) => {
-        setTransactions(data.transactions);
-        setBudgets(data.budgets);
-        setGoals(data.goals);
-        setBorrowLendPersons(data.borrowLendPersons ?? []);
-        setBorrowLendGroups(data.borrowLendGroups ?? []);
-        setCategories(data.categories && data.categories.length > 0 ? data.categories : seedCategories());
-        setFixedObligations(data.fixedObligations ?? []);
-        setMemories(data.memories ?? []);
-        setSavedAccounts(data.savedAccounts ?? []);
-        setAccounts(data.financialAccounts ?? []);
-        setTrackedItems(data.trackedItems ?? []);
-        setUserProfile(data.userProfile);
-        if (!preserveLocalSecrets) setIsUnlocked(true);
-      });
+      const data = await repo.getInitialData();
+      // Same healing as first load: corrected wallet deltas, merged
+      // registry, healed groups — a restore must never reintroduce
+      // inverted deltas or duplicate persons.
+      const healedPersons = (data.borrowLendPersons ?? []).map((person) => ({
+        ...person,
+        entries: replaySignedDeltas(person.entries),
+      }));
+      const { persons: mergedPersons, repoint } = mergeDuplicatePersons(healedPersons);
+      const repointed = repointPersonIds(normalizeGroups(data.borrowLendGroups ?? []), data.transactions, repoint);
+      setTransactions(repointed.transactions);
+      setBudgets(data.budgets);
+      setGoals(data.goals);
+      setBorrowLendPersons(mergedPersons);
+      setBorrowLendGroups(repointed.groups);
+      setCategories(data.categories && data.categories.length > 0 ? data.categories : seedCategories());
+      setFixedObligations(data.fixedObligations ?? []);
+      setMemories(data.memories ?? []);
+      setSavedAccounts(data.savedAccounts ?? []);
+      setAccounts(data.financialAccounts ?? []);
+      setTrackedItems(data.trackedItems ?? []);
+      setUserProfile(data.userProfile);
+      if (!preserveLocalSecrets) setIsUnlocked(true);
     }
     return result;
   };
@@ -2897,27 +3376,60 @@ Active budgets: ${JSON.stringify(budgets.map((b) => ({ category: b.category, lim
             prompt,
             { json: true }
           );
-          const parsed = JSON.parse(text) as AiInsight;
-          setAiInsight({ ...parsed, source: 'live' });
+          // P1-7: validate the live JSON shape before showing it — a
+          // malformed answer falls back to the offline engine instead
+          // of rendering invented or partial figures.
+          const parsed = parseAiInsightJson(text);
+          if (!parsed) throw new Error('The AI service returned an insight in an unexpected shape.');
+          setAiInsight(parsed);
+          setAiInsightError(null);
           return;
         } catch (providerError) {
-          // Fall through to the server fallback (only when a server is
-          // reachable), then to the offline engine. The failure is
-          // reported in the offline summary's wording via the chat path;
-          // the insight panel itself stays clearly labelled offline.
+          // P1-6: the failure reason is kept in state so the insight
+          // panel can say the provider failed (and why) instead of
+          // silently labelling a live attempt as "offline".
+          const classified = classifyAiError(providerError);
+          setAiInsightError(classified.message);
           console.info('[My Paisa] AI provider failed; trying server/offline fallback.', providerError);
           if (await serverAvailable()) {
-            const res = await fetchWithTimeout('/api/ai/analyze', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ transactions, budgets, fixedObligations, borrowLend }),
-            });
-            if (res.ok) {
-              const data = await res.json();
-              if (data.analysis) {
-                setAiInsight({ ...(data.analysis as AiInsight), source: 'live' });
-                return;
+            try {
+              // P1-8: server fallback sends NUMBERS ONLY (never raw
+              // records) and a bearer token when one is configured.
+              const supabaseMod = await import('../lib/supabaseSync');
+              const token = await supabaseMod.getSupabaseAccessToken(userProfile);
+              const res = await fetchWithTimeout('/api/ai/analyze', {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  ...(token ? { Authorization: `Bearer ${token}` } : {}),
+                },
+                body: JSON.stringify({
+                  balance: netWorth,
+                  monthlyIncome: totalIncome,
+                  monthlyExpenses: totalExpense,
+                  totalLent,
+                  totalBorrowed,
+                  fixedBillsTotal: totalFixedObligationsAmount,
+                  fixedBillsPaid: paidFixedObligationsAmount,
+                  unpaidBillCount: fixedObligations.filter((o) => !o.isPaid).length,
+                  budgetCount: budgets.length,
+                  overBudgetCount: budgets.filter((b) => b.spentAmount > b.limitAmount).length,
+                  goalCount: goals.length,
+                  transactionCount: transactions.length,
+                  healthScore: financialHealthScore,
+                }),
+              });
+              if (res.ok) {
+                const data = await res.json();
+                const serverInsight = parseAiInsightJson(typeof data.analysis === 'string' ? data.analysis : JSON.stringify(data.analysis ?? null));
+                if (serverInsight) {
+                  setAiInsight(serverInsight);
+                  setAiInsightError(null);
+                  return;
+                }
               }
+            } catch {
+              /* server fallback failed — offline engine below */
             }
           }
           setAiInsight(offlineInsight());
@@ -2927,6 +3439,8 @@ Active budgets: ${JSON.stringify(budgets.map((b) => ({ category: b.category, lim
 
       // Offline-only, or no key/model configured: answer immediately
       // from on-device records. Never probe a server that is not there.
+      // No provider was tried, so there is no failure to report.
+      setAiInsightError(null);
       setAiInsight(offlineInsight());
     } catch (e) {
       console.info('[My Paisa] AI analysis unavailable; using on-device engine.', e);
@@ -3023,6 +3537,10 @@ Active budgets: ${JSON.stringify(budgets.map((b) => ({ category: b.category, lim
     return null;
   };
 
+  /** Append a chat message, keeping the stored history windowed (greeting + last 12) so it cannot grow unboundedly (P2). */
+  const appendChatMessage = (msg: ChatMessage) =>
+    setAiChatMessages((prev) => [...prev, msg].slice(-13));
+
   const sendAiChatMessage = async (messageText: string) => {
     if (!messageText.trim()) return;
 
@@ -3033,7 +3551,7 @@ Active budgets: ${JSON.stringify(budgets.map((b) => ({ category: b.category, lim
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
     };
 
-    setAiChatMessages((prev) => [...prev, userMsg]);
+    appendChatMessage(userMsg);
     setIsAiThinking(true);
 
     // First check if user query can be fulfilled offline instantly
@@ -3041,16 +3559,13 @@ Active budgets: ${JSON.stringify(budgets.map((b) => ({ category: b.category, lim
 
     if (offlineReply && !navigator.onLine) {
       setTimeout(() => {
-        setAiChatMessages((prev) => [
-          ...prev,
-          {
-            id: uid('ai-off'),
-            sender: 'assistant',
-            text: `Offline — from your on-device records.\n\n${offlineReply}`,
-            timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-            isOfflineResponse: true,
-          },
-        ]);
+        appendChatMessage({
+          id: uid('ai-off'),
+          sender: 'assistant',
+          text: `Offline — from your on-device records.\n\n${offlineReply}`,
+          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          isOfflineResponse: true,
+        });
         setIsAiThinking(false);
       }, 300);
       return;
@@ -3098,7 +3613,10 @@ Rules:
 3. Format with light Markdown (bullet points, bold) where it helps readability.
 4. If the numbers suggest a risk (spending near/over income, big unpaid bills, heavy debt), say so plainly.`;
 
+        // P2: only the last 12 messages go to the provider, so long
+        // chats stay inside token/context limits.
         const conversation = [...aiChatMessages, userMsg]
+          .slice(-12)
           .map((m) => `${m.sender === 'user' ? 'User' : 'Assistant'}: ${m.text}`)
           .join('\n');
 
@@ -3110,7 +3628,7 @@ Rules:
             text,
             timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
           };
-          setAiChatMessages((prev) => [...prev, aiMsg]);
+          appendChatMessage(aiMsg);
           setIsAiThinking(false);
           return;
         } catch (providerError) {
@@ -3122,11 +3640,16 @@ Rules:
           const classified = classifyAiError(providerError);
           if (await serverAvailable()) {
             try {
+              const supabaseMod = await import('../lib/supabaseSync');
+              const token = await supabaseMod.getSupabaseAccessToken(userProfile);
               const res = await fetchWithTimeout('/api/ai/chat', {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: {
+                  'Content-Type': 'application/json',
+                  ...(token ? { Authorization: `Bearer ${token}` } : {}),
+                },
                 body: JSON.stringify({
-                  messages: [...aiChatMessages, userMsg].map((m) => ({
+                  messages: [...aiChatMessages, userMsg].slice(-12).map((m) => ({
                     role: m.sender === 'user' ? 'user' : 'model',
                     content: m.text,
                   })),
@@ -3160,7 +3683,7 @@ Rules:
                     text: data.reply,
                     timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
                   };
-                  setAiChatMessages((prev) => [...prev, aiMsg]);
+                  appendChatMessage(aiMsg);
                   setIsAiThinking(false);
                   return;
                 }
@@ -3177,7 +3700,7 @@ Rules:
             timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
             isOfflineResponse: true,
           };
-          setAiChatMessages((prev) => [...prev, errorMsg]);
+          appendChatMessage(errorMsg);
           return;
         }
       }
@@ -3192,7 +3715,7 @@ Rules:
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
         isOfflineResponse: true,
       };
-      setAiChatMessages((prev) => [...prev, offlineMsg]);
+      appendChatMessage(offlineMsg);
     } catch (e) {
       console.info('[My Paisa] AI unavailable; using on-device engine.', e);
       const errorMsg: ChatMessage = {
@@ -3202,9 +3725,45 @@ Rules:
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
         isOfflineResponse: true,
       };
-      setAiChatMessages((prev) => [...prev, errorMsg]);
+      appendChatMessage(errorMsg);
     } finally {
       setIsAiThinking(false);
+    }
+  };
+
+  /**
+   * Person-aware AI summary (P2-13). Aggregates + that person's records
+   * go to the provider through the existing flow; with no usable key
+   * the plain record summary is returned and the caller says so
+   * plainly. Nothing is invented: every figure comes from the local
+   * aggregate, and the live answer is clearly marked as AI-generated.
+   */
+  const requestPersonAiSummary = async (personId: string): Promise<{ ok: boolean; text: string; source: 'live' | 'offline' }> => {
+    const aggregate = personAggregateFor(personId);
+    if (!aggregate) return { ok: false, text: 'Person not found.', source: 'offline' };
+    const { person, net, entries, entryTotals, transactionTotals, groupRecords, groupTotals, settlements, settlementTotals } = aggregate;
+    const plain = [
+      `${person.name} — record summary (from your on-device records):`,
+      `Borrow/lend net: ${userProfile.currencySymbol}${net.toLocaleString()} (${entries.length} entries: lent ${userProfile.currencySymbol}${entryTotals.lent.toLocaleString()}, borrowed ${userProfile.currencySymbol}${entryTotals.borrowed.toLocaleString()}, repayments ${userProfile.currencySymbol}${entryTotals.repayment.toLocaleString()}, waived ${userProfile.currencySymbol}${entryTotals.waived.toLocaleString()}).`,
+      `Personal transactions: ${transactionTotals.count} (income ${userProfile.currencySymbol}${transactionTotals.income.toLocaleString()}, expense ${userProfile.currencySymbol}${transactionTotals.expense.toLocaleString()}).`,
+      `Group records: ${groupRecords.length} (share ${userProfile.currencySymbol}${groupTotals.share.toLocaleString()}, paid ${userProfile.currencySymbol}${groupTotals.paid.toLocaleString()}).`,
+      `Settlements: ${settlements.length} (paid ${userProfile.currencySymbol}${settlementTotals.paidOut.toLocaleString()}, received ${userProfile.currencySymbol}${settlementTotals.received.toLocaleString()}).`,
+    ].join('\n');
+    const config = resolveAiConfig(userProfile);
+    if (!aiConfigUsable(config)) {
+      return { ok: true, text: `No AI provider is configured, so this is the plain record summary (no AI was used):\n\n${plain}`, source: 'offline' };
+    }
+    try {
+      const text = await callAiProvider(
+        config,
+        'You are My Paisa, a personal finance assistant. Summarise this person\'s money history from the real figures given. Do not invent any figure, date, or record. Keep it short, plain, and specific.',
+        `Person: ${person.name}\n${plain}`,
+        { json: false }
+      );
+      return { ok: true, text, source: 'live' };
+    } catch (e) {
+      const classified = classifyAiError(e);
+      return { ok: true, text: `${classified.message}\n\nPlain record summary instead:\n\n${plain}`, source: 'offline' };
     }
   };
 
@@ -3308,6 +3867,7 @@ Rules:
         addFixedObligation,
         updateFixedObligation,
         toggleFixedObligationPaid,
+        recordFixedObligationPayment,
         deleteFixedObligation,
         setBudget,
         deleteBudget,
@@ -3327,12 +3887,19 @@ Rules:
         deletePersonEntry,
         deleteBorrowLendPerson,
         updateBorrowLendPerson,
+        ensurePerson,
+        mergeDuplicatePersonsNow,
+        personAggregateFor,
         personNetOf,
         createGroup,
         renameGroup,
         deleteGroup,
         addGroupMember,
         removeGroupMember,
+        groupBalancesFor,
+        groupSettlementsFor,
+        recordGroupSettlement,
+        deleteGroupSettlement,
         addGroupExpense,
         updateGroupExpense,
         deleteGroupExpense,
@@ -3340,10 +3907,16 @@ Rules:
         exportBackup,
         importBackup,
         aiInsight,
+        aiInsightError,
         aiChatMessages,
         isAiThinking,
         requestAiAnalysis,
         sendAiChatMessage,
+        requestPersonAiSummary,
+        autoSyncError,
+        requestedPersonId,
+        openPersonDetail,
+        clearRequestedPerson,
       }}
     >
       {children}

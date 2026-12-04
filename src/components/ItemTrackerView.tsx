@@ -1,5 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { useFinancials } from '../state/FinancialContext';
+import { ConfirmDialog } from './ConfirmDialog';
+import { useModalBack } from '../lib/modalStack';
 import {
   Package,
   PackagePlus,
@@ -33,10 +35,22 @@ export const ItemTrackerView: React.FC = () => {
   const [editingItemId, setEditingItemId] = useState<string | null>(null);
   const [editItemName, setEditItemName] = useState('');
   const [editItemUnit, setEditItemUnit] = useState('');
+  const [confirmDeleteItemId, setConfirmDeleteItemId] = useState<string | null>(null);
+  const [confirmDeleteLog, setConfirmDeleteLog] = useState<{ itemId: string; logId: string } | null>(null);
+
   const [actionId, setActionId] = useState<string | null>(null);
   const [actionMode, setActionMode] = useState<'restock' | 'consume'>('restock');
   const [actionQty, setActionQty] = useState('');
   const [actionCost, setActionCost] = useState('');
+
+  // P1-11: hardware Back consumes inline forms before popping the tab.
+  const inlineFormOpen = isAdding || editingItemId !== null || actionId !== null;
+  useModalBack(inlineFormOpen, () => {
+    if (actionId !== null) setActionId(null);
+    else if (editingItemId !== null) setEditingItemId(null);
+    else setIsAdding(false);
+    return true;
+  });
 
   const monthStart = useMemo(startOfThisMonth, []);
 
@@ -191,11 +205,7 @@ export const ItemTrackerView: React.FC = () => {
                   </button>
                   <button
                     type="button"
-                    onClick={() => {
-                      if (window.confirm(`Delete "${item.name}"? This removes its whole history.`)) {
-                        deleteTrackedItem(item.id);
-                      }
-                    }}
+                    onClick={() => setConfirmDeleteItemId(item.id)}
                     className="mp-tap flex items-center justify-center rounded-xl text-zinc-500 hover:text-rose-400 hover:bg-rose-500/10"
                     aria-label={`Delete ${item.name}`}
                   >
@@ -291,9 +301,7 @@ export const ItemTrackerView: React.FC = () => {
                             </span>
                             <button
                               type="button"
-                              onClick={() => {
-                                if (window.confirm('Delete this log entry? Its quantity effect will be undone.')) deleteItemLog(item.id, log.id);
-                              }}
+                              onClick={() => setConfirmDeleteLog({ itemId: item.id, logId: log.id })}
                               className="text-zinc-500 hover:text-rose-400"
                               aria-label="Delete log entry"
                             >
@@ -361,6 +369,28 @@ export const ItemTrackerView: React.FC = () => {
           <Plus className="h-4 w-4" /> Add item
         </button>
       )}
+      <ConfirmDialog
+        open={confirmDeleteItemId !== null}
+        title="Delete this item?"
+        message="This removes its whole history."
+        confirmLabel="Delete item"
+        onConfirm={() => {
+          if (confirmDeleteItemId) deleteTrackedItem(confirmDeleteItemId);
+          setConfirmDeleteItemId(null);
+        }}
+        onCancel={() => setConfirmDeleteItemId(null)}
+      />
+      <ConfirmDialog
+        open={confirmDeleteLog !== null}
+        title="Delete this log entry?"
+        message="Its quantity effect will be undone."
+        confirmLabel="Delete log entry"
+        onConfirm={() => {
+          if (confirmDeleteLog) deleteItemLog(confirmDeleteLog.itemId, confirmDeleteLog.logId);
+          setConfirmDeleteLog(null);
+        }}
+        onCancel={() => setConfirmDeleteLog(null)}
+      />
     </div>
   );
 };

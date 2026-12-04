@@ -3,6 +3,8 @@ import { useFinancials } from '../state/FinancialContext';
 import { FinancialAccountType } from '../types';
 import { Landmark, Smartphone, Wallet, Plus, Trash2, Pencil, Check, X, WalletCards, ArrowLeftRight, ChevronDown, ChevronUp } from 'lucide-react';
 import { normalizePaymentMethods } from '../lib/money';
+import { ConfirmDialog } from './ConfirmDialog';
+import { useModalBack } from '../lib/modalStack';
 import { isTransactionVisibleInHistory } from '../lib/history';
 
 const TYPE_META: Record<FinancialAccountType, { label: string; icon: React.ElementType; tone: string }> = {
@@ -34,12 +36,24 @@ export const AccountsView: React.FC = () => {
   const [transferNote, setTransferNote] = useState('');
   const [newMethods, setNewMethods] = useState<string[]>(['']);
 
+  const [confirmBalanceChange, setConfirmBalanceChange] = useState<{ id: string; parsed: number; current: number } | null>(null);
+
   const [isTransferring, setIsTransferring] = useState(false);
   const [fromId, setFromId] = useState('');
   const [toId, setToId] = useState('');
   const [transferAmount, setTransferAmount] = useState('');
   const [transferError, setTransferError] = useState('');
   const [transferOk, setTransferOk] = useState('');
+
+  // P1-11: hardware Back consumes inline forms (add / edit / transfer)
+  // before popping the tab.
+  const inlineFormOpen = isAdding || editingId !== null || isTransferring;
+  useModalBack(inlineFormOpen, () => {
+    if (isTransferring) setIsTransferring(false);
+    else if (editingId !== null) setEditingId(null);
+    else setIsAdding(false);
+    return true;
+  });
 
   const total = useMemo(() => accounts.reduce((s, a) => s + a.balance, 0), [accounts]);
 
@@ -67,9 +81,7 @@ export const AccountsView: React.FC = () => {
     if (!Number.isNaN(parsed)) {
       const current = account?.balance;
       if (current !== undefined && Math.abs(parsed - current) >= 0.005) {
-        if (window.confirm(`Change this balance from ${current.toLocaleString()} to ${parsed.toLocaleString()}? A "Balance correction" history record will be created so the change is auditable.`)) {
-          setAccountBalance(id, parsed);
-        }
+        setConfirmBalanceChange({ id, parsed, current });
       }
     }
     setEditingId(null);
@@ -479,6 +491,22 @@ export const AccountsView: React.FC = () => {
           <Plus className="h-4 w-4" /> Add account
         </button>
       )}
+      <ConfirmDialog
+        open={confirmBalanceChange !== null}
+        title="Change this balance?"
+        message={
+          confirmBalanceChange
+            ? `Change this balance from ${confirmBalanceChange.current.toLocaleString()} to ${confirmBalanceChange.parsed.toLocaleString()}? A "Balance correction" history record will be created so the change is auditable.`
+            : ''
+        }
+        confirmLabel="Change balance"
+        destructive={false}
+        onConfirm={() => {
+          if (confirmBalanceChange) setAccountBalance(confirmBalanceChange.id, confirmBalanceChange.parsed);
+          setConfirmBalanceChange(null);
+        }}
+        onCancel={() => setConfirmBalanceChange(null)}
+      />
     </div>
   );
 };

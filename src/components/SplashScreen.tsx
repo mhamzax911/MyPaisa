@@ -8,6 +8,8 @@ interface SplashScreenProps {
   onDone: () => void;
   /** Minimum time the splash stays up, so it never flashes. */
   minDurationMs?: number;
+  /** Theme-aware background: a dark splash in light mode flashes wrong (P2). */
+  isDark?: boolean;
 }
 
 /**
@@ -23,6 +25,7 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
   loading,
   onDone,
   minDurationMs = 1500,
+  isDark = true,
 }) => {
   const [minElapsed, setMinElapsed] = useState(false);
   const [fading, setFading] = useState(false);
@@ -42,7 +45,7 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
 
   return (
     <div
-      className={`fixed inset-0 z-[100] flex flex-col items-center justify-center bg-[#09090B] transition-opacity duration-[420ms] ${
+      className={`fixed inset-0 z-[100] flex flex-col items-center justify-center transition-opacity duration-[420ms] ${isDark ? 'bg-[#09090B]' : 'bg-[#F4F5F7]'} ${
         fading ? 'opacity-0 pointer-events-none' : 'opacity-100'
       }`}
       style={{
@@ -63,10 +66,10 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
         </div>
 
         <div className="mp-splash-rise flex flex-col items-center gap-1.5">
-          <h1 className="text-3xl font-extrabold tracking-tight text-white">
+          <h1 className={`text-3xl font-extrabold tracking-tight ${isDark ? 'text-white' : 'text-zinc-900'}`}>
             My<span style={{ color: '#FF9A4D' }}>Paisa</span>
           </h1>
-          <p className="text-[11px] font-semibold uppercase tracking-[0.28em] text-zinc-500">
+          <p className={`text-[11px] font-semibold uppercase tracking-[0.28em] ${isDark ? 'text-zinc-400' : 'text-zinc-500'}`}>
             Track every rupee
           </p>
         </div>
@@ -78,10 +81,10 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
       </div>
 
       <div className="absolute bottom-8 flex flex-col items-center gap-1">
-        <p className="text-[10px] font-medium uppercase tracking-[0.2em] text-zinc-600">
+        <p className={`text-[10px] font-medium uppercase tracking-[0.2em] ${isDark ? 'text-zinc-500' : 'text-zinc-600'}`}>
           Offline First - Your data stays on your device
         </p>
-        <p className="text-[10px] font-bold tracking-wide text-zinc-700">Developed & designed by SIHFZ</p>
+        <p className={`text-[10px] font-bold tracking-wide ${isDark ? 'text-zinc-400' : 'text-zinc-600'}`}>Developed & designed by SIHFZ</p>
       </div>
 
       <style>{`

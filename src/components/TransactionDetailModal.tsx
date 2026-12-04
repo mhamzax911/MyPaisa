@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { useFinancials } from '../state/FinancialContext';
+import { ConfirmDialog } from './ConfirmDialog';
 import { Transaction } from '../types';
 import {
   X,
@@ -47,12 +48,8 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({ 
     tx.type === 'income' ? 'text-emerald-400' : tx.type === 'expense' ? 'text-rose-400' : tx.type === 'transfer' ? 'text-violet-400' : 'text-indigo-400';
   const walletName = (id?: string) => accounts.find((a) => a.id === id)?.name;
 
-  const handleDelete = () => {
-    if (window.confirm(`Delete "${tx.title}"? Any wallet move it made will be reversed. This cannot be undone.`)) {
-      deleteTransaction(tx.id);
-      onClose();
-    }
-  };
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const handleDelete = () => setConfirmDelete(true);
 
   const handleShare = async () => {
     const lines = [
@@ -172,10 +169,10 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({ 
               </div>
             )}
 
-            {tx.receiptImage && (
+            {(tx.receiptImage ?? tx.receiptImages?.[0]) && (
               <button type="button" onClick={() => setLightboxOpen(true)} className="self-start">
                 <img
-                  src={tx.receiptImage}
+                  src={tx.receiptImage ?? tx.receiptImages?.[0]}
                   alt="Receipt"
                   className="h-20 w-20 rounded-xl border border-zinc-800 object-cover"
                 />
@@ -209,7 +206,7 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({ 
         </div>
       </div>
 
-      {lightboxOpen && tx.receiptImage && (
+      {lightboxOpen && (tx.receiptImage ?? tx.receiptImages?.[0]) && (
         <div
           className="fixed inset-0 z-[95] flex items-center justify-center bg-black/85 p-6"
           onClick={() => setLightboxOpen(false)}
@@ -223,13 +220,25 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({ 
             <X className="h-5 w-5" />
           </button>
           <img
-            src={tx.receiptImage}
+            src={tx.receiptImage ?? tx.receiptImages?.[0]}
             alt="Receipt"
             className="max-h-full max-w-full rounded-2xl object-contain"
             onClick={(e) => e.stopPropagation()}
           />
         </div>
       )}
+      <ConfirmDialog
+        open={confirmDelete}
+        title="Delete this record?"
+        message={`Delete "${tx.title}"? Any wallet move it made will be reversed. This cannot be undone.`}
+        confirmLabel="Delete record"
+        onConfirm={() => {
+          setConfirmDelete(false);
+          deleteTransaction(tx.id);
+          onClose();
+        }}
+        onCancel={() => setConfirmDelete(false)}
+      />
     </>
   );
 };

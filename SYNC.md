@@ -1,4 +1,4 @@
-# Supabase sync — setup (My Paisa v3.2, primary sync)
+# Supabase sync — setup (My Paisa v4.2, primary sync)
 
 My Paisa can sync your ledger between devices: sign in with an email +
 password on a second device and your data arrives. Supabase is the
@@ -19,14 +19,22 @@ Settings shows **Sync status: Not configured** — never a fake "synced".
   the last sync, the app asks **Keep mine / Keep theirs** and never
   silently overwrites either side.
 - **Secrets are never synced.** The snapshot excludes the PIN hash, all
-  AI keys, and the Supabase URL/key themselves (stripped twice: once by
-  the backup exporter, once defensively before upload). Keys must be
-  re-entered on each device.
+  AI keys, the Google OAuth Client ID, and the Supabase URL/key themselves
+  (stripped twice: once by the backup exporter, once defensively before
+  upload — allowlist-based since v4.2). Keys must be re-entered on each
+  device. `supabaseEmail` is deliberately NOT in snapshots either: it is a
+  per-device sign-in identifier, re-entered per device. `googleEmail` is
+  shown from the device's Google session, not from synced data.
 - **Local-first, always.** The app works fully offline. Sync is manual
   ("Sync now") plus a debounced auto-upload (30 seconds after a change,
   only while signed in and online, only when data actually changed).
 - **Sign-out never wipes local data.** Signing out only ends the
   Supabase session on that device.
+- **Sync now checks the remote copy first** (download + decide: upload /
+  download / conflict / nothing) under an in-flight lock, so a manual sync
+  can never race auto-sync or silently overwrite a newer remote copy. A
+  conflict re-checks the remote copy again between the dialog opening and
+  "Keep mine" uploading.
 - **Downloading first takes a safety copy** of your current local data
   (the same pre-restore backup as a file restore), so a wrong choice
   can be undone from the backup file.

@@ -186,7 +186,7 @@ async function main(): Promise<void> {
   console.log('P1 checks: v2 fixture restore through the storage engine');
   const fixture = readFileSync(new URL('./fixtures/v2-backup.json', import.meta.url), 'utf8');
   const engine = StorageEngine.getInstance();
-  const result = engine.importBackupJSON(fixture);
+  const result = await engine.importBackupJSON(fixture);
   check('v2 fixture still imports ok', result.ok, result.message);
   const data = await engine.loadAllData();
   check('v2 fixture migrates to exactly one person (Ali)', data.borrowLendPersons.length === 1 && data.borrowLendPersons[0].name === 'Ali');
@@ -203,7 +203,7 @@ async function main(): Promise<void> {
   check('export round-trips payment methods', JSON.stringify(parsed.financialAccounts).includes('paymentMethods'));
   check('export still strips PIN hash', !exported.includes('pinHash') && !exported.includes('deadbeef'));
   check('export still strips the Gemini key', !exported.includes('SECRET-GEMINI-KEY'));
-  const reimported = engine.importBackupJSON(exported);
+  const reimported = await engine.importBackupJSON(exported);
   check('exported v3 file re-imports ok', reimported.ok, reimported.message);
   const data2 = await engine.loadAllData();
   check('person survives the round-trip', data2.borrowLendPersons.length === 1 && personNet(data2.borrowLendPersons[0].entries) === 10000);

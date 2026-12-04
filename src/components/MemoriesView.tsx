@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { useFinancials } from '../state/FinancialContext';
+import { ConfirmDialog } from './ConfirmDialog';
 import {
   Sparkles,
   Trophy,
@@ -27,6 +28,7 @@ export const MemoriesView: React.FC = () => {
   const [effortDays, setEffortDays] = useState('90');
   const [effortNote, setEffortNote] = useState('');
   const [isAdding, setIsAdding] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
 
 
@@ -254,11 +256,7 @@ export const MemoriesView: React.FC = () => {
                   <Pencil className="h-4 w-4" />
                 </button>
                 <button
-                  onClick={() => {
-                    if (window.confirm(`Delete "${mem.title}"? This cannot be undone.`)) {
-                      deleteMemory(mem.id);
-                    }
-                  }}
+                  onClick={() => setConfirmDeleteId(mem.id)}
                   className="mp-tap flex shrink-0 items-center justify-center rounded-xl p-2 text-zinc-500 hover:text-rose-500 md:opacity-0 md:group-hover:opacity-100 transition-all"
                   title="Remove Memory"
                   aria-label={`Delete ${mem.title}`}
@@ -284,6 +282,17 @@ export const MemoriesView: React.FC = () => {
           ))}
         </div>
       </div>
+      <ConfirmDialog
+        open={confirmDeleteId !== null}
+        title="Delete this memory?"
+        message="This cannot be undone."
+        confirmLabel="Delete memory"
+        onConfirm={() => {
+          if (confirmDeleteId) deleteMemory(confirmDeleteId);
+          setConfirmDeleteId(null);
+        }}
+        onCancel={() => setConfirmDeleteId(null)}
+      />
     </div>
   );
 };

@@ -1,4 +1,4 @@
-# Google Drive sync — setup
+# Google Drive sync — setup (v4.2)
 
 My Paisa can keep one backup file in a private folder inside **your own** Google
 Drive, so you can restore your ledger on another device.
@@ -15,10 +15,9 @@ the mercy of strangers.
 
 It is free and takes about ten minutes.
 
-> **Drive is the secondary sync path in v3.2.** Supabase sync (email +
-> password, works inside the APK) is primary — see
-> [`SYNC.md`](SYNC.md). Drive remains useful on web/PWA. If your Google
-> session expires, the app now clears the session and asks you to sign
+> **Drive is the secondary sync path.** Supabase sync (email + password, works
+> inside the APK) is primary — see [`SYNC.md`](SYNC.md). Drive remains useful
+> as a second copy. If your Google session expires, the app asks you to sign
 > in again instead of failing silently.
 
 ## Steps
@@ -29,19 +28,35 @@ It is free and takes about ten minutes.
    - User type: **External**
    - Fill in app name and your email
    - Under **Test users**, add the Google account you will sign in with
-   - You do not need to publish or get verified for personal use
+   - You do not need to publish or get verified for personal use. (Publishing
+     the consent screen later — still free, no verification needed for this
+     scope — avoids the 7-day refresh-token expiry that applies to Testing
+     mode.)
 4. **APIs & Services → Credentials → Create Credentials → OAuth client ID**
-   - Application type: **Web application**
-   - Under **Authorised JavaScript origins**, add wherever you host the app:
-     - `http://localhost:3000` for local development
-     - your real domain, e.g. `https://mypaisa.example.com`
-5. Copy the Client ID into `.env`:
-
-   ```
-   VITE_GOOGLE_CLIENT_ID="<your-client-id>.apps.googleusercontent.com"
-   ```
-
-6. Rebuild: `npx vite build`
+   - For the **web/PWA flow**: Application type **Web application**, with your
+     hosting origin under **Authorised JavaScript origins** (e.g.
+     `http://localhost:3000`, your real domain).
+   - For the **installed APK (native flow)**: also create an **Android** OAuth
+     client for package `com.sihfz.mypaisa`, registered with the SHA-1
+     fingerprint of the key the APK was signed with. The fingerprint comes
+     from your signing key, which only you hold. **Signing-key decision
+     (open):** the SHA-1 registered in Google Cloud matches only
+     keystore-signed builds; runner/debug-signed builds will not match and
+     the native flow will refuse them. Decide which key signs releases
+     before relying on Drive sync in the APK.
+5. Open **Settings → Google Drive Sync** in the app and paste the Client ID
+   into the **Google OAuth Client ID** field, then **Save Client ID**. It is
+   stored on that device only — never in backups, never in sync snapshots,
+   never hardcoded. (A `VITE_GOOGLE_CLIENT_ID` build-time value is still
+   honoured as a fallback when no runtime ID is saved.)
+6. Tap **Sign in with Google**.
+   - In the installed APK the sign-in opens your **system browser** (native
+     PKCE flow, custom scheme `com.sihfz.mypaisa:/oauth2redirect`, via
+     `@capacitor/browser` + `@capacitor/app`). It does not rely on the
+     WebView, so Google's WebView block does not apply. The manifest
+     intent-filter for the scheme is added by
+     `scripts/apply-android-assets.mjs` during `cap sync`.
+   - In a browser/PWA the Google Identity Services web flow is used instead.
 
 ## Scope
 
@@ -50,44 +65,26 @@ per-application folder and **nothing else** — it cannot read, list or touch an
 other file in your Drive. You can revoke it any time at
 <https://myaccount.google.com/permissions>.
 
-## The Android APK limitation — read this
+## What the app does with Drive (v4.2)
 
-Google **deliberately blocks** OAuth sign-in inside embedded WebViews, and a
-Capacitor APK is an embedded WebView. Attempting it there returns
-`disallowed_useragent`.
+- Uploads are **encrypted envelopes** (`encodeBackup` — app key, or the
+  backup password from Settings), never plaintext.
+- Uploads check the remote copy first: when the Drive copy is newer than your
+  last Drive sync, the upload is refused with a conflict message instead of
+  silently overwriting it. Choosing **Keep mine** re-runs the upload with
+  `force` after you have seen the warning.
+- The signed-in Google account's email is shown in Settings after sign-in.
+- The session persists on the device (refresh token for the native flow).
+  An expired session is renewed or cleared with a visible message.
+- A Drive **401** means the session expired — sign in again. A Drive **403**
+  usually means the Drive API is disabled or the project is paused — it does
+  **not** sign you out, and the message says so.
+- Sign-out revokes the token (best-effort) and clears the stored session.
 
-So the browser-based flow above works in:
+## Token expiry
 
-- the hosted web version
-- the installed PWA (Add to Home screen)
-- desktop browsers
-
-It does **not** work inside the APK as shipped. To get it working there you need
-a native plugin as well:
-
-```bash
-npm install @codetrix-studio/capacitor-google-auth
-npx cap sync android
-```
-
-…plus an **Android OAuth client** in the same Google project, registered with
-your app's SHA-1 signing fingerprint:
-
-```bash
-keytool -list -v -keystore mypaisa.jks -alias mypaisa
-```
-
-That fingerprint comes from your signing key, which only you hold, so this step
-cannot be done ahead of time for you. No native Google plugin is built into
-the app in v3.2 (only you hold the signing fingerprint) — the plugin step
-above is yours to do if you want Drive sign-in inside the APK. Until then,
-use Supabase sync or Share Backup in the APK.
-
-## Token expiry (v3.2)
-
-Google access tokens expire (about an hour). The app clears an expired
-session instead of reusing it, treats a Drive 401/403 as "session expired —
-sign in again", and revokes the token on sign-out (best-effort). If an
+Google access tokens expire (about an hour). The native flow renews them with
+the stored refresh token; the web flow re-prompts sign-in. If an
 upload/download reports an expired session, sign in with Google again and
 retry — no data is lost; the local ledger is untouched.
 
@@ -97,3 +94,11 @@ retry — no data is lost; the local ledger is untouched.
 Pick Gmail, Drive, or WhatsApp and it goes out as a genuine attachment. It works
 offline, in the APK, with no setup, and produces the identical file this Drive
 sync uploads. Restoring it is **Settings → Restore Backup**.
+
+## Untested on a real phone (v4.2)
+
+The native PKCE/system-browser flow, the Drive upload/download round trip,
+and the conflict UI have **not** been verified on a real device. They are
+implemented from the v3.3 reference flow and unit-checked only as far as the
+browser will allow. Do not present Drive sync in the APK as working until it
+has been tried on Hamza's phone with the registered SHA-1.

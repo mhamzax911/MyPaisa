@@ -20,6 +20,8 @@
  * detects them and passes them straight through.
  */
 
+import { gunzipSync, gzipSync } from 'fflate';
+
 const MAGIC = 'mypaisa-backup';
 const FORMAT_VERSION = 1;
 const KDF_ITERATIONS = 210_000;
@@ -74,14 +76,66 @@ function hasCompressionStream(): boolean {
   return typeof globalThis.CompressionStream === 'function' && typeof globalThis.DecompressionStream === 'function';
 }
 
+/**
+ * What this device can do, for the Restore Diagnostics panel (P0-2).
+ * Older Android WebViews may lack DecompressionStream entirely — that
+ * used to make every gzipped backup fail to restore on those devices
+ * with a bare stream error. The bundled fflate fallback below means
+ * restore works there too; this report only names the situation.
+ */
+export interface CryptoCapabilities {
+  webCrypto: boolean;
+  decompressionStream: boolean;
+  compressionStream: boolean;
+  /** True when decode can proceed on this device (WebCrypto present; gzip is covered by the fallback). */
+  canDecode: boolean;
+  /** True when the bundled offline fallback had to be used for gzip. */
+  needsGzipFallback: boolean;
+}
+
+export function cryptoCapabilities(): CryptoCapabilities {
+  const webCrypto = typeof crypto !== 'undefined' && typeof crypto.subtle?.decrypt === 'function';
+  const decompressionStream = typeof globalThis.DecompressionStream === 'function';
+  const compressionStream = typeof globalThis.CompressionStream === 'function';
+  return {
+    webCrypto,
+    decompressionStream,
+    compressionStream,
+    canDecode: webCrypto,
+    needsGzipFallback: !decompressionStream || !compressionStream,
+  };
+}
+
 async function gzip(bytes: Uint8Array): Promise<Uint8Array> {
-  const stream = new Blob([bytes as BlobPart]).stream().pipeThrough(new CompressionStream('gzip'));
-  return new Uint8Array(await new Response(stream).arrayBuffer());
+  if (hasCompressionStream()) {
+    const stream = new Blob([bytes as BlobPart]).stream().pipeThrough(new CompressionStream('gzip'));
+    return new Uint8Array(await new Response(stream).arrayBuffer());
+  }
+  // Bundled fflate fallback — works fully offline, no streams needed.
+  return gzipSync(bytes);
 }
 
 async function gunzip(bytes: Uint8Array): Promise<Uint8Array> {
-  const stream = new Blob([bytes as BlobPart]).stream().pipeThrough(new DecompressionStream('gzip'));
-  return new Uint8Array(await new Response(stream).arrayBuffer());
+  if (typeof globalThis.DecompressionStream === 'function') {
+    try {
+      const stream = new Blob([bytes as BlobPart]).stream().pipeThrough(new DecompressionStream('gzip'));
+      return new Uint8Array(await new Response(stream).arrayBuffer());
+    } catch {
+      // A stream that exists but fails mid-decode (truncated payload)
+      // falls through to fflate, which reports the same failure plainly.
+    }
+  }
+  return gunzipSync(bytes);
+}
+
+/** Synchronous gzip inflate for the no-DecompressionStream simulation in tests. Throws on corrupt input. */
+export function gunzipWithFallback(bytes: Uint8Array, forceFallback = false): Uint8Array {
+  if (!forceFallback && typeof globalThis.DecompressionStream === 'function') {
+    // Stream path is async-only; callers that need a sync result use the
+    // fallback directly. This helper documents that split.
+    return gunzipSync(bytes);
+  }
+  return gunzipSync(bytes);
 }
 
 async function deriveKey(secret: string, salt: Uint8Array, iterations: number): Promise<CryptoKey> {
@@ -177,7 +231,9 @@ export async function decodeBackup(text: string, password?: string): Promise<str
   }
 
   if (!canEncryptBackups()) {
-    throw new Error('This device cannot decrypt backups (WebCrypto unavailable).');
+    throw new Error(
+      'This device cannot decrypt backups (WebCrypto is unavailable — usually an insecure/non-HTTPS context). Restore on the installed app or a secure browser instead. No data was changed.'
+    );
   }
 
   const supplied = password?.trim();
@@ -196,13 +252,109 @@ export async function decodeBackup(text: string, password?: string): Promise<str
       )
     );
   } catch {
-    // AES-GCM fails authentication on a wrong key — that is the only way a
-    // wrong password shows up, so report it as one.
-    throw new BackupPasswordError(false);
+    // AES-GCM fails authentication on a wrong key AND on a damaged /
+    // truncated payload. Only a PROTECTED file may be reported as a
+    // password problem (P0-2 ii): an unprotected file opened with the
+    // app key can only fail this way when the file itself is damaged
+    // or incomplete, and saying "wrong password" for it sent users in
+    // circles. Protected files keep the password error.
+    if (envelope.protected) throw new BackupPasswordError(false);
+    throw new Error(
+      'This backup file looks damaged or incomplete: its encryption check failed even though it needs no password. Re-export a fresh backup from the device that made it and try again. No data was changed.'
+    );
   }
 
-  const bytes = envelope.compression === 'gzip' ? await gunzip(plain) : plain;
+  let bytes: Uint8Array;
+  try {
+    bytes = envelope.compression === 'gzip' ? await gunzip(plain) : plain;
+  } catch {
+    throw new Error(
+      'This backup file looks damaged or incomplete: its compressed data could not be expanded (the file may have been cut off while saving or sharing). Re-export a fresh backup and try again. No data was changed.'
+    );
+  }
   return new TextDecoder().decode(bytes);
+}
+
+/**
+ * Envelope fields only — for the Restore Diagnostics panel. Never
+ * includes salt/iv/data (no secrets, no key material, nothing that
+ * could help open the file). Null when the text is not an envelope.
+ */
+export function describeEnvelope(text: string): {
+  format: string;
+  v: number;
+  protected: boolean;
+  kdf: string;
+  iterations: number;
+  cipher: string;
+  compression: string;
+  createdAt: string;
+  app: string;
+} | null {
+  const envelope = asEnvelope(text);
+  if (!envelope) return null;
+  return {
+    format: envelope.format,
+    v: envelope.v,
+    protected: envelope.protected === true,
+    kdf: envelope.kdf ?? 'unknown',
+    iterations: envelope.iterations ?? 0,
+    cipher: envelope.cipher ?? 'unknown',
+    compression: envelope.compression ?? 'unknown',
+    createdAt: envelope.createdAt ?? '',
+    app: envelope.app ?? '',
+  };
+}
+
+/**
+ * Pre-flight check for pasted/typed backup text (P0-2 ix): distinguishes
+ * "looks like a backup" from "truncated/incomplete" before the Restore
+ * button is enabled, so a paste cut off mid-file is caught early.
+ */
+export function checkPastedBackup(text: string): {
+  ok: boolean;
+  charCount: number;
+  byteCount: number;
+  kind: 'envelope' | 'plain-json' | 'not-backup' | 'truncated';
+  message: string;
+} {
+  const trimmed = text.trim();
+  const byteCount = new TextEncoder().encode(text).length;
+  if (!trimmed) {
+    return { ok: false, charCount: text.length, byteCount, kind: 'not-backup', message: 'Paste the whole contents of a backup file first.' };
+  }
+  const envelope = asEnvelope(trimmed);
+  if (envelope) {
+    if (!envelope.salt || !envelope.iv || !envelope.data) {
+      return { ok: false, charCount: text.length, byteCount, kind: 'truncated', message: 'This looks like a backup envelope, but a field is missing — the paste may have been cut off. Paste the whole file again.' };
+    }
+    return {
+      ok: true,
+      charCount: text.length,
+      byteCount,
+      kind: 'envelope',
+      message: `Backup envelope (${envelope.protected ? 'password-protected' : 'app-key encrypted'}, ${envelope.compression}).`,
+    };
+  }
+  try {
+    const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+    if (parsed && typeof parsed === 'object' && (parsed.appName === 'My Paisa' || typeof parsed.schemaVersion === 'number')) {
+      return { ok: true, charCount: text.length, byteCount, kind: 'plain-json', message: 'Plain backup (older format, not encrypted).' };
+    }
+    return { ok: false, charCount: text.length, byteCount, kind: 'not-backup', message: 'This does not look like a My Paisa backup (no app name or schema version found).' };
+  } catch {
+    // Starts like JSON but does not parse = almost certainly truncated.
+    const looksJson = trimmed.startsWith('{');
+    return {
+      ok: false,
+      charCount: text.length,
+      byteCount,
+      kind: looksJson ? 'truncated' : 'not-backup',
+      message: looksJson
+        ? 'This looks like a backup that was cut off mid-paste (it does not parse as JSON). Paste the whole file again.'
+        : 'This does not parse as a backup file. Paste the whole contents of a backup file.',
+    };
+  }
 }
 
 /** Human-readable one-liner about a backup file, for the restore preview. */

@@ -4,6 +4,10 @@ import { Logo } from './Logo';
 import { useFinancials } from '../state/FinancialContext';
 import { pinLockRemainingSeconds } from '../lib/pinSecurity';
 import { BackupPasswordError, decodeBackup } from '../lib/backupCrypto';
+import { APP_VERSION } from '../lib/version';
+import { emptyDiagnostics, fillDiagnosticsFromParsed, type RestoreDiagnostics } from '../lib/restoreDiagnostics';
+import { RestoreDiagnosticsPanel } from './RestoreDiagnostics';
+import { backupFilename, recordDeviceBackup } from '../lib/backup';
 
 /**
  * App lock screen.
@@ -27,7 +31,7 @@ import { BackupPasswordError, decodeBackup } from '../lib/backupCrypto';
  * not stop anyone with physical access to the device's app data.
  */
 export const PinLockScreen: React.FC = () => {
-  const { unlockApp, userProfile, pinLock, pinNeedsReset, importBackup, eraseAllData } = useFinancials();
+  const { unlockApp, userProfile, pinLock, pinNeedsReset, importBackup, eraseAllData, exportBackup, storageBackend, storageDurable } = useFinancials();
   const [pin, setPin] = useState('');
   const [error, setError] = useState('');
   const [shake, setShake] = useState(false);
@@ -40,6 +44,11 @@ export const PinLockScreen: React.FC = () => {
   const [showEraseConfirm, setShowEraseConfirm] = useState(false);
   const [eraseConfirmText, setEraseConfirmText] = useState('');
   const [busy, setBusy] = useState(false);
+  /** Diagnostics for the last restore attempt (read-only panel, counts only). */
+  const [restoreDiag, setRestoreDiag] = useState<RestoreDiagnostics | null>(null);
+  /** A restore whose safety copy failed, awaiting an explicit continue choice. */
+  const [unsafeRestore, setUnsafeRestore] = useState<{ json: string } | null>(null);
+  const [pickedFile, setPickedFile] = useState<{ name: string; size: number } | null>(null);
   const verifyingRef = useRef(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
@@ -93,31 +102,64 @@ export const PinLockScreen: React.FC = () => {
     setPin((p) => p.slice(0, -1));
   };
 
-  const restoreDecoded = (text: string, password?: string) => {
+  /** Safety copy of the current (locked) data before a forgot-PIN restore overwrites it. */
+  const takeSafetyCopy = async (): Promise<boolean> => {
+    try {
+      const current = await exportBackup();
+      await recordDeviceBackup(current, backupFilename().replace('MyPaisa-Backup-', 'MyPaisa-PreRestore-Backup-'));
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  const restoreDecoded = async (text: string, opts?: { skipSafetyCopy?: boolean }) => {
     // Forgot-PIN restore: the backup has no PIN, so the local PIN is
     // cleared and no PIN is taken from the file. Set a new PIN in
     // Settings afterwards.
-    const result = importBackup(text, { preserveLocalSecrets: false });
-    setRestoreMsg(
-      result.ok
-        ? `${result.message} Your PIN was cleared — set a new one in Settings.`
-        : result.message
-    );
-    if (result.ok) {
-      setPendingRestore(null);
-      setRestorePassword('');
+    if (busy) return;
+    setBusy(true);
+    try {
+      if (!opts?.skipSafetyCopy) {
+        const safe = await takeSafetyCopy();
+        if (!safe) {
+          setUnsafeRestore({ json: text });
+          setRestoreMsg('A safety copy of your current data could not be saved. Restoring now would overwrite it with no way back — choose below.');
+          return;
+        }
+      }
+      const result = await importBackup(text, { preserveLocalSecrets: false });
+      let parsed: unknown = null;
+      try { parsed = JSON.parse(text); } catch { /* diagnostics only */ }
+      const diag = emptyDiagnostics(pickedFile?.name ?? null, text);
+      diag.storageBackend = storageBackend;
+      diag.storageDurable = storageDurable;
+      diag.decodeOutcome = 'ok';
+      setRestoreDiag(fillDiagnosticsFromParsed(diag, parsed, result.counts ?? []));
+      setRestoreMsg(
+        result.ok
+          ? `${result.message} Your PIN was cleared — set a new one in Settings.`
+          : result.message
+      );
+      if (result.ok) {
+        setPendingRestore(null);
+        setRestorePassword('');
+      }
+    } finally {
+      setBusy(false);
     }
   };
 
   const handleRestoreFile = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    setPickedFile({ name: file.name, size: file.size });
     const reader = new FileReader();
     reader.onerror = () => setRestoreMsg('Could not read that file.');
     reader.onload = async (event) => {
       const content = event.target?.result;
-      if (typeof content !== 'string') {
-        setRestoreMsg('That file could not be read as text.');
+      if (typeof content !== 'string' || content.trim() === '') {
+        setRestoreMsg('That file came back empty. Pick the backup file again.');
         return;
       }
       // Encrypted envelopes (v3.3+) must be decrypted first; plain
@@ -125,13 +167,19 @@ export const PinLockScreen: React.FC = () => {
       // here on the device, never sent anywhere.
       try {
         const json = await decodeBackup(content);
-        restoreDecoded(json);
+        await restoreDecoded(json);
       } catch (err) {
         if (err instanceof BackupPasswordError) {
           setPendingRestore(content);
           setRestorePassword('');
           setRestoreMsg('This backup is password-protected. Enter its backup password below.');
         } else {
+          const diag = emptyDiagnostics(file.name, content);
+          diag.storageBackend = storageBackend;
+          diag.storageDurable = storageDurable;
+          diag.decodeOutcome = 'damaged';
+          diag.decodeError = String(err);
+          setRestoreDiag(diag);
           setRestoreMsg(`Could not open that file: ${String(err)}`);
         }
       }
@@ -141,10 +189,10 @@ export const PinLockScreen: React.FC = () => {
   };
 
   const handlePendingRestore = async () => {
-    if (!pendingRestore) return;
+    if (!pendingRestore || busy) return;
     try {
       const json = await decodeBackup(pendingRestore, restorePassword);
-      restoreDecoded(json);
+      await restoreDecoded(json);
     } catch (err) {
       setRestoreMsg(
         err instanceof BackupPasswordError
@@ -258,17 +306,46 @@ export const PinLockScreen: React.FC = () => {
         </button>
       </div>
 
-      {showForgot && (
-        <div className="mt-5 flex w-full max-w-[264px] flex-col gap-2">
+      <div className="mt-5 flex w-full max-w-[264px] flex-col gap-2">
           <button
             type="button"
+            disabled={busy}
             onClick={() => fileRef.current?.click()}
-            className="flex items-center justify-center gap-2 rounded-xl border border-zinc-800 bg-zinc-900 px-4 py-2.5 text-xs font-bold text-zinc-200 transition-colors hover:bg-zinc-800"
+            className="flex items-center justify-center gap-2 rounded-xl border border-zinc-800 bg-zinc-900 px-4 py-2.5 text-xs font-bold text-zinc-200 transition-colors hover:bg-zinc-800 disabled:opacity-50"
           >
             <Upload className="h-3.5 w-3.5 text-amber-400" />
-            Restore from backup
+            {busy ? 'Restoring…' : 'Restore from backup'}
           </button>
-          <input ref={fileRef} type="file" accept=".json,.bin,application/json,text/plain" onChange={handleRestoreFile} className="hidden" />
+          <input ref={fileRef} type="file" accept=".json,.bin,.txt,application/json,application/octet-stream,text/plain,*/*" onChange={handleRestoreFile} className="hidden" />
+          {pickedFile && (
+            <p className="text-center text-[11px] text-zinc-500">
+              Picked: {pickedFile.name} · {(pickedFile.size / 1024).toFixed(1)} KB
+            </p>
+          )}
+          {unsafeRestore && (
+            <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3">
+              <p className="text-[11px] leading-relaxed text-amber-200">
+                The safety copy failed. Continue without one? Your current records will be replaced.
+              </p>
+              <div className="mt-2 flex gap-2">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => { const u = unsafeRestore; setUnsafeRestore(null); void restoreDecoded(u.json, { skipSafetyCopy: true }); }}
+                  className="rounded-lg bg-amber-500 px-3 py-2 text-xs font-bold text-black disabled:opacity-50"
+                >
+                  Continue without safety copy
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setUnsafeRestore(null)}
+                  className="rounded-lg border border-zinc-700 px-3 py-2 text-xs font-bold text-zinc-200"
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          )}
           {pendingRestore && (
             <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3">
               <p className="text-[11px] leading-relaxed text-amber-200">
@@ -327,11 +404,16 @@ export const PinLockScreen: React.FC = () => {
           {restoreMsg && (
             <p className="text-center text-[11px] leading-relaxed text-zinc-400">{restoreMsg}</p>
           )}
+      </div>
+
+      {restoreDiag && (
+        <div className="mt-5 w-full max-w-[420px]">
+          <RestoreDiagnosticsPanel diagnostics={restoreDiag} isDark readOnly />
         </div>
       )}
 
       <p className="mt-5 max-w-xs text-center text-[10px] leading-relaxed text-zinc-600">
-        The PIN is a local device lock, not encryption.
+        My Paisa v{APP_VERSION} · The PIN is a local device lock, not encryption.
       </p>
 
       <style>{`

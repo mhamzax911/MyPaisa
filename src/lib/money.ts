@@ -194,16 +194,78 @@ export function entryDelta(kind: PersonEntryKind, amount: number, netBefore: num
   return 0;
 }
 
-/** Recompute stored signedDeltas for a person's entries, in stored order. */
-export function replaySignedDeltas<T extends PersonEntryLike>(entries: T[]): T[] {
+/**
+ * Recompute stored signedDeltas for a person's entries, in DATE order
+ * (chronological replay — P0-1/P1-5, v4.2). The returned list keeps the
+ * caller's original order; only the computed deltas follow the dates, so
+ * a repayment entered with an earlier date than the loan it settles is
+ * capped against the net that actually preceded it.
+ *
+ * WALLET SIGN (P0-1 fix, v4.2): a person's net and a wallet move in
+ * OPPOSITE directions. Lending increases what the person owes you
+ * (signedDelta +) but money LEAVES your wallet (walletDelta −).
+ * Borrowing decreases the net (−) but money ENTERS the wallet (+).
+ * A repayment received moves the net toward zero (− when net > 0) and
+ * money ENTERS the wallet (+). The pre-v4.2 code stored
+ * walletDelta = signedDelta, so lending inflated the wallet, borrowing
+ * drained it (and tripped the insufficient-funds guard), and deleting a
+ * record reversed with the transaction delta — compounding by 2×.
+ * walletDelta is now ALWAYS −signedDelta (waived: 0, ledger-only: 0).
+ * Stored balances are never rewritten by this function; callers that
+ * load older records normalise the stored walletDelta through this
+ * replay without touching balances (see FinancialContext).
+ */
+export function replaySignedDeltas<T extends PersonEntryLike>(
+  entries: T[],
+  dates?: readonly (string | undefined)[]
+): T[] {
+  const order = entries.map((_, i) => i);
+  order.sort((a, b) => {
+    const da = dates?.[a] ?? (entries[a] as { date?: string }).date;
+    const db = dates?.[b] ?? (entries[b] as { date?: string }).date;
+    const ta = da ? Date.parse(da) : Number.NaN;
+    const tb = db ? Date.parse(db) : Number.NaN;
+    if (Number.isFinite(ta) && Number.isFinite(tb) && ta !== tb) return ta - tb;
+    return a - b;
+  });
+  const computed = new Map<number, { signedDelta: number; walletDelta: number }>();
   let net = 0;
-  return entries.map((e) => {
+  for (const i of order) {
+    const e = entries[i];
     const delta = entryDelta(e.kind, e.amount, net);
     net = round2(net + delta);
     const walletDelta =
-      e.kind === 'waived' ? 0 : e.walletAffected ? delta : 0;
-    return { ...e, signedDelta: delta, walletDelta };
-  });
+      e.kind === 'waived' ? 0 : e.walletAffected ? round2(-delta) : 0;
+    computed.set(i, { signedDelta: delta, walletDelta });
+  }
+  return entries.map((e, i) => ({ ...e, ...computed.get(i)! }));
+}
+
+/**
+ * Parse a user-typed money string (P0-0d). Accepts "12.50", ".5", "5.",
+ * "1,250.50" (thousands separators) and "12,50" (single comma = decimal).
+ * Returns null for anything non-numeric; empty input returns null too
+ * (empty = no amount, never silently 0). The result is rounded to 2dp.
+ */
+export function parseAmountInput(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const noSpaces = trimmed.replace(/[\s_']/g, '');
+  const commas = (noSpaces.match(/,/g) ?? []).length;
+  const dots = (noSpaces.match(/\./g) ?? []).length;
+  let cleaned = noSpaces;
+  if (commas === 1 && dots === 0) cleaned = noSpaces.replace(',', '.');
+  else cleaned = noSpaces.replace(/,/g, '');
+  if (!/^-?\d*\.?\d*$/.test(cleaned) || cleaned === '' || cleaned === '-' || cleaned === '.') return null;
+  const value = Number(cleaned);
+  if (!Number.isFinite(value)) return null;
+  return round2(value);
+}
+
+/** Format a parsed amount back for a text field ('' when no amount). */
+export function formatAmountInput(value: number | null | undefined): string {
+  if (value === null || value === undefined || value === 0) return '';
+  return String(value);
 }
 
 /** Signed net of a person: sum of stored deltas (replay fallback). */
@@ -241,14 +303,15 @@ export interface GroupSplitLike {
   paid: number;
 }
 
-/** Equal split of a total across n heads (last head absorbs rounding). */
+/** Equal split of a total across n heads (last head absorbs rounding). The total is rounded to 2dp BEFORE splitting (D15). */
 export function equalSplit(total: number, memberIds: string[]): GroupSplitLike[] {
   const n = memberIds.length;
   if (n === 0) return [];
-  const per = round2(total / n);
+  const rounded = round2(total);
+  const per = round2(rounded / n);
   return memberIds.map((personId, i) => ({
     personId,
-    amount: i === n - 1 ? round2(total - per * (n - 1)) : per,
+    amount: i === n - 1 ? round2(rounded - per * (n - 1)) : per,
     paid: 0,
   }));
 }
@@ -300,10 +363,169 @@ export function greedySettlement(
   return out;
 }
 
-/** Group names must be unique case-insensitively (ignoring one id on rename). */
+/** Group names must be unique case-insensitively (ignoring one id on rename). Internal whitespace is collapsed, so "Hostel  Mess" and "Hostel Mess" collide (D20). */
+export function normalizeGroupName(name: string): string {
+  return name.trim().replace(/\s+/g, ' ');
+}
 export function isGroupNameTaken(names: { id: string; name: string }[], name: string, exceptId?: string): boolean {
-  const key = name.trim().toLowerCase();
-  return names.some((g) => g.id !== exceptId && g.name.trim().toLowerCase() === key);
+  const key = normalizeGroupName(name).toLowerCase();
+  return names.some((g) => g.id !== exceptId && normalizeGroupName(g.name).toLowerCase() === key);
+}
+
+/**
+ * Payment-minimal settlement (D16): exact search for small groups
+ * (≤ 7 non-zero balances), greedy fallback above that. Exactness is by
+ * number of payments first, then by largest single payment (stable,
+ * deterministic order). Property: applying the payments clears every
+ * balance to within epsilon, and the payment count is ≤ the greedy
+ * count for the groups the exact search covers.
+ */
+export function optimalSettlement(
+  balances: { personId: string; balance: number }[]
+): { fromId: string; toId: string; amount: number }[] {
+  const active = balances
+    .filter((b) => Math.abs(b.balance) >= MONEY_EPSILON)
+    .map((b) => ({ personId: b.personId, balance: round2(b.balance) }));
+  if (active.length === 0) return [];
+  if (active.length > 7) return greedySettlement(balances);
+  // Debtors (balance > 0) pay creditors (balance < 0). Work in integer
+  // paisa so the search is exact and terminates.
+  const cents = active.map((b) => ({ personId: b.personId, cents: Math.round(b.balance * 100) }));
+  const best: { payments: { fromId: string; toId: string; amount: number }[] } = { payments: greedySettlement(balances) };
+  const current: { fromId: string; toId: string; amount: number }[] = [];
+  const state = cents.map((c) => c.cents);
+  const ids = cents.map((c) => c.personId);
+  function dfs(start: number): void {
+    if (current.length >= best.payments.length) return;
+    while (start < state.length && state[start] === 0) start++;
+    if (start >= state.length) {
+      if (current.length < best.payments.length) best.payments = [...current];
+      return;
+    }
+    for (let j = 0; j < state.length; j++) {
+      if (j === start || state[j] === 0) continue;
+      if (state[start] * state[j] >= 0) continue; // same side: no payment
+      const pay = Math.min(Math.abs(state[start]), Math.abs(state[j]));
+      const from = state[start] > 0 ? start : j;
+      const to = state[start] > 0 ? j : start;
+      state[from] -= pay;
+      state[to] += pay;
+      current.push({ fromId: ids[from], toId: ids[to], amount: round2(pay / 100) });
+      dfs(start);
+      current.pop();
+      state[from] += pay;
+      state[to] -= pay;
+    }
+  }
+  dfs(0);
+  return best.payments;
+}
+
+/**
+ * Balances after recorded settlement payments are applied (D11): a
+ * settlement payment from A to B reduces A's owed balance and B's
+ * owed-to balance by the amount. Settlements never enter expense
+ * totals — they only move balances.
+ */
+export function applySettlementsToBalances(
+  balances: { personId: string; balance: number }[],
+  settlements: readonly { fromPersonId: string; toPersonId: string; amount: number }[]
+): { personId: string; balance: number }[] {
+  const byId = new Map(balances.map((b) => [b.personId, b.balance]));
+  for (const s of settlements) {
+    if (!Number.isFinite(s.amount) || s.amount <= 0) continue;
+    byId.set(s.fromPersonId, round2((byId.get(s.fromPersonId) ?? 0) - s.amount));
+    byId.set(s.toPersonId, round2((byId.get(s.toPersonId) ?? 0) + s.amount));
+  }
+  return [...byId.entries()].map(([personId, balance]) => ({ personId, balance }));
+}
+
+/**
+ * ONE sync point for the expense form's split state (P0-0a). Given the
+ * current member ids and the form's existing splits, return a split list
+ * that: has exactly one entry per member (first wins on duplicates),
+ * keeps every typed amount/paid a member already entered, creates
+ * zeroed entries for members who have none, and drops ids that are no
+ * longer members. Never overwrites a typed value.
+ */
+export function syncExpenseSplits<T extends GroupSplitLike>(
+  memberIds: readonly string[],
+  existing: readonly T[]
+): T[] {
+  const seen = new Set<string>();
+  const byId = new Map<string, T>();
+  for (const s of existing) {
+    if (seen.has(s.personId)) continue;
+    seen.add(s.personId);
+    byId.set(s.personId, s);
+  }
+  return memberIds.map((id) => byId.get(id) ?? ({ personId: id, amount: 0, paid: 0 } as T));
+}
+
+/**
+ * Equal-mode refresh that RESPECTS manual edits (P0-0c): members the
+ * user edited by hand keep their share; the total minus the manual
+ * shares is distributed equally over the remaining members, with the
+ * last remaining head absorbing rounding. Returns null when the total
+ * is invalid/empty — the caller must leave shares untouched (the old
+ * zeroing branch is gone).
+ */
+export function refreshEqualSplits(
+  total: number,
+  includedIds: readonly string[],
+  current: readonly GroupSplitLike[],
+  manuallyEdited: ReadonlySet<string>
+): GroupSplitLike[] | null {
+  if (!Number.isFinite(total) || total <= 0 || includedIds.length === 0) return null;
+  const roundedTotal = round2(total);
+  const manualSum = round2(
+    includedIds.filter((id) => manuallyEdited.has(id)).reduce((s, id) => s + (current.find((x) => x.personId === id)?.amount ?? 0), 0)
+  );
+  const rest = includedIds.filter((id) => !manuallyEdited.has(id));
+  const remainder = round2(roundedTotal - manualSum);
+  if (rest.length === 0) return current.map((s) => ({ ...s }));
+  const shares = equalSplit(Math.max(0, remainder), rest);
+  const shareById = new Map(shares.map((s) => [s.personId, s.amount]));
+  return current.map((s) =>
+    includedIds.includes(s.personId) && shareById.has(s.personId) ? { ...s, amount: shareById.get(s.personId)! } : s
+  );
+}
+
+/** Validate a group expense's splits before saving (P1-13 / D4). Returns an error string or null. */
+export function validateGroupSplits(
+  splits: readonly GroupSplitLike[],
+  total: number,
+  memberIds: readonly string[],
+  payerPersonId: string
+): string | null {
+  if (splits.length === 0) return 'Add at least one member to split with.';
+  const seen = new Set<string>();
+  for (const s of splits) {
+    if (seen.has(s.personId)) return 'Each member can appear only once in a split.';
+    seen.add(s.personId);
+    if (!memberIds.includes(s.personId)) return 'Every split member must be a member of this group.';
+    if (!Number.isFinite(s.amount) || s.amount < 0) return 'Share amounts cannot be negative.';
+    if (!Number.isFinite(s.paid) || s.paid < 0) return 'Paid amounts cannot be negative.';
+  }
+  if (!memberIds.includes(payerPersonId)) return 'The payer must be a group member.';
+  const splitSum = round2(splits.reduce((s, x) => s + x.amount, 0));
+  if (Math.abs(splitSum - round2(total)) > 0.01) {
+    return `Splits add up to ${splitSum.toLocaleString()}, but the total is ${round2(total).toLocaleString()}. Adjust the per-person amounts so they match.`;
+  }
+  return null;
+}
+
+/** Residual warning when what members actually paid does not cover the total (D5). Null when it matches. */
+export function paidResidualWarning(
+  splits: readonly GroupSplitLike[],
+  total: number
+): string | null {
+  const paidSum = round2(splits.reduce((s, x) => s + x.paid, 0));
+  const diff = round2(paidSum - round2(total));
+  if (Math.abs(diff) <= 0.01) return null;
+  return diff > 0
+    ? `Paid total (${paidSum.toLocaleString()}) is ${diff.toLocaleString()} more than the expense total — check who actually paid.`
+    : `Paid total (${paidSum.toLocaleString()}) is ${Math.abs(diff).toLocaleString()} less than the expense total — someone still needs to pay, or the payer's Paid amount is missing.`;
 }
 
 /* ------------------------------------------------------------------ */

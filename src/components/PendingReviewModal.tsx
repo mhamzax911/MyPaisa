@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { useFinancials } from '../state/FinancialContext';
 import { useModalBack } from '../lib/modalStack';
 import {
@@ -8,10 +8,10 @@ import {
   Clock,
   ArrowUpRight,
   ArrowDownRight,
-  AlertCircle,
   X,
   Sparkles
 } from 'lucide-react';
+import { ConfirmDialog } from './ConfirmDialog';
 
 export const PendingReviewModal: React.FC = () => {
   const {
@@ -30,22 +30,22 @@ export const PendingReviewModal: React.FC = () => {
     return true;
   });
 
+  // Per-item flag overrides, editable at approval (P1-8).
+  const [flagOverrides, setFlagOverrides] = useState<Record<string, { includeInHistory: boolean; affectsWallet: boolean }>>({});
+  const [approveError, setApproveError] = useState('');
+  const [rejectTxId, setRejectTxId] = useState<string | null>(null);
+
+  const flagsFor = (tx: { id: string; includeInHistory?: boolean; affectsWallet?: boolean }) =>
+    flagOverrides[tx.id] ?? { includeInHistory: tx.includeInHistory ?? true, affectsWallet: tx.affectsWallet ?? true };
+
   if (!isPendingReviewOpen) return null;
 
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-md p-4 animate-in fade-in duration-200">
-      <div
-        className={`w-full max-w-lg rounded-[2.5rem] border shadow-2xl overflow-hidden transition-all ${
-          isDark
-            ? 'bg-[#131316] border-zinc-800 text-zinc-100'
-            : 'bg-[#F8FAFC] border-slate-200 text-slate-800 shadow-xl'
-        }`}
-      >
+    <div className="mp-modal-wrap bg-black/70 backdrop-blur-md animate-in fade-in duration-200">
+      <div className={`mp-modal ${isDark ? 'text-zinc-100' : 'text-slate-800'}`}>
         {/* Header */}
-        <div className={`p-6 pb-4 border-b flex items-center justify-between ${
-          isDark ? 'border-zinc-800/80 bg-zinc-900/50' : 'border-slate-200/80 bg-white/80'
-        }`}>
+        <div className="mp-modal-head p-5 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             <div className="h-10 w-10 rounded-2xl bg-amber-500/10 border border-amber-500/20 flex items-center justify-center text-amber-500 font-bold relative">
               <Bell className="h-5 w-5" />
@@ -71,7 +71,12 @@ export const PendingReviewModal: React.FC = () => {
         </div>
 
         {/* Content List */}
-        <div className="p-6 flex flex-col gap-4 max-h-[420px] overflow-y-auto">
+        <div className="mp-modal-body p-5 flex flex-col gap-4">
+          {approveError && (
+            <p className="rounded-xl bg-rose-500/10 border border-rose-500/20 p-3 text-xs font-semibold text-rose-500" role="alert">
+              {approveError}
+            </p>
+          )}
           {pendingTransactions.length === 0 ? (
             <div className="py-12 text-center flex flex-col items-center gap-3">
               <div className="h-12 w-12 rounded-full bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-500">
@@ -86,12 +91,13 @@ export const PendingReviewModal: React.FC = () => {
             pendingTransactions.map((tx) => (
               <div
                 key={tx.id}
-                className={`p-4 rounded-2xl border flex items-center justify-between gap-3 transition-all ${
+                className={`p-4 rounded-2xl border transition-all ${
                   isDark
                     ? 'bg-zinc-900/90 border-zinc-800'
                     : 'bg-white border-slate-200 shadow-xs'
                 }`}
               >
+              <div className="flex items-center justify-between gap-3">
                 <div className="flex items-center gap-3">
                   <div
                     className={`h-10 w-10 rounded-xl flex items-center justify-center shrink-0 ${
@@ -123,14 +129,26 @@ export const PendingReviewModal: React.FC = () => {
 
                   <div className="flex items-center gap-1">
                     <button
-                      onClick={() => approvePendingTransaction(tx.id)}
+                      onClick={() => {
+                        const flags = flagsFor(tx);
+                        const ok = approvePendingTransaction(tx.id, {
+                          includeInHistory: flags.includeInHistory,
+                          affectsWallet: flags.affectsWallet,
+                          accountId: flags.affectsWallet ? tx.accountId : undefined,
+                        });
+                        if (!ok) {
+                          setApproveError('Approval blocked — the wallet does not have enough funds. The record stays pending; lower the amount or pick another wallet.');
+                        } else {
+                          setApproveError('');
+                        }
+                      }}
                       className="p-2 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-500 transition-colors"
                       title="Approve & Initialize"
                     >
                       <CheckCircle2 className="h-5 w-5" />
                     </button>
                     <button
-                      onClick={() => rejectPendingTransaction(tx.id)}
+                      onClick={() => setRejectTxId(tx.id)}
                       className="p-2 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-500 transition-colors"
                       title="Reject & Delete"
                     >
@@ -139,10 +157,51 @@ export const PendingReviewModal: React.FC = () => {
                   </div>
                 </div>
               </div>
+              <div className="mt-3 flex flex-wrap gap-4 border-t border-zinc-500/10 pt-3">
+                <label className="flex items-center gap-1.5 text-[11px] font-semibold text-zinc-400">
+                  <input
+                    type="checkbox"
+                    checked={flagsFor(tx).includeInHistory}
+                    onChange={(e) => setFlagOverrides((prev) => ({ ...prev, [tx.id]: { ...flagsFor(tx), includeInHistory: e.target.checked } }))}
+                    className="h-4 w-4 rounded"
+                  />
+                  Add to history
+                </label>
+                <label className="flex items-center gap-1.5 text-[11px] font-semibold text-zinc-400">
+                  <input
+                    type="checkbox"
+                    checked={flagsFor(tx).affectsWallet}
+                    onChange={(e) => setFlagOverrides((prev) => ({ ...prev, [tx.id]: { ...flagsFor(tx), affectsWallet: e.target.checked } }))}
+                    className="h-4 w-4 rounded"
+                  />
+                  Affects wallet balance
+                </label>
+              </div>
+              </div>
             ))
           )}
         </div>
+        <div className="mp-modal-foot flex p-4">
+          <button
+            type="button"
+            onClick={() => setIsPendingReviewOpen(false)}
+            className="flex-1 rounded-2xl border border-zinc-800 bg-zinc-900 px-5 py-3 text-sm font-bold text-zinc-300"
+          >
+            Close
+          </button>
+        </div>
       </div>
+      <ConfirmDialog
+        open={rejectTxId !== null}
+        title="Reject this pending record?"
+        message="The record will be deleted and will not be added to your finances."
+        confirmLabel="Reject & delete"
+        onConfirm={() => {
+          if (rejectTxId) rejectPendingTransaction(rejectTxId);
+          setRejectTxId(null);
+        }}
+        onCancel={() => setRejectTxId(null)}
+      />
     </div>
   );
 };

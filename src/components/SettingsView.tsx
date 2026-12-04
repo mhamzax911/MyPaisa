@@ -31,6 +31,7 @@ import {
   DEFAULT_AI_MODELS,
   OPENAI_COMPATIBLE_BASE_URLS,
   testAiConnection,
+  validateCustomBaseUrl,
   type AiProviderId,
 } from '../lib/aiClient';
 import {
@@ -47,6 +48,10 @@ import {
   snapshotHash,
   stripSnapshotSecrets,
   supabaseConfigError,
+  supabaseConfigWarning,
+  supabaseResendConfirmation,
+  supabaseResetPassword,
+  withSyncLock,
   supabaseSignIn,
   supabaseSignOut,
   supabaseSignUp,
@@ -59,7 +64,7 @@ import {
   uploadBackup as driveUpload,
   downloadBackup as driveDownload,
   isGoogleConfigured,
-  isEmbeddedWebView,
+  currentGoogleEmail,
   currentSession,
 } from '../lib/googleSync';
 import {
@@ -78,10 +83,19 @@ import {
 } from '../lib/backup';
 import {
   BackupPasswordError,
+  checkPastedBackup,
   decodeBackup,
   describeBackupFile,
   encodeBackup,
 } from '../lib/backupCrypto';
+import { APP_VERSION } from '../lib/version';
+import {
+  emptyDiagnostics,
+  fillDiagnosticsFromParsed,
+  type RestoreDiagnostics,
+} from '../lib/restoreDiagnostics';
+import { RestoreDiagnosticsPanel } from './RestoreDiagnostics';
+import { ConfirmDialog } from './ConfirmDialog';
 
 const CURRENCIES = [
   { code: 'PKR', symbol: 'Rs', name: 'Pakistani Rupee (Rs)' },
@@ -118,6 +132,7 @@ export const SettingsView: React.FC = () => {
     lockApp,
     setPin,
     clearPin,
+    autoSyncError,
   } = useFinancials();
 
   const [banner, setBanner] = useState<Banner>(null);
@@ -147,6 +162,21 @@ export const SettingsView: React.FC = () => {
   const [deviceBackups, setDeviceBackups] = useState<DeviceBackup[]>([]);
   const [pasteOpen, setPasteOpen] = useState(false);
   const [pastedBackup, setPastedBackup] = useState('');
+  /** Restore diagnostics for the last restore attempt (counts only, no content). P0-2 (vi). */
+  const [restoreDiag, setRestoreDiag] = useState<RestoreDiagnostics | null>(null);
+  /** Restore errors persist until dismissed — never auto-cleared (P0-2 vi). */
+  const [restoreError, setRestoreError] = useState<string | null>(null);
+  /** A restore whose safety copy failed, awaiting an explicit continue choice (P0-2 iv). */
+  const [unsafeRestore, setUnsafeRestore] = useState<{ text: string; label: string; password?: string } | null>(null);
+  /** Picked file name + size, shown before decode (P0-2 iii). */
+  const [pickedFile, setPickedFile] = useState<{ name: string; size: number } | null>(null);
+  /** Drive upload conflict awaiting the user's Keep-mine / restore choice (P0-3). */
+  const [driveConflict, setDriveConflict] = useState(false);
+  const [googleEmail, setGoogleEmail] = useState<string | null>(() => currentGoogleEmail());
+  const [googleClientIdDraft, setGoogleClientIdDraft] = useState(userProfile.googleClientId ?? '');
+  const [confirmDeleteDeviceBackup, setConfirmDeleteDeviceBackup] = useState<string | null>(null);
+  const [confirmLoadSample, setConfirmLoadSample] = useState(false);
+  const [confirmDeleteCategory, setConfirmDeleteCategory] = useState<{ id: string; label: string; used: number; reassign: string } | null>(null);
 
   const refreshDeviceBackups = useCallback(() => {
     void listDeviceBackups()
@@ -325,13 +355,18 @@ export const SettingsView: React.FC = () => {
       }
       // download: safety copy first, then restore the remote snapshot.
       // The snapshot may be an encrypted envelope — decode it first.
-      await downloadPreRestoreBackup();
+      // A failed safety copy BLOCKS the restore (explicit, visible).
+      const safe = await downloadPreRestoreBackup();
+      if (!safe) {
+        setRestoreError('A safety copy of your current data could not be saved, so the Supabase download was not restored. Try again — your data is unchanged.');
+        return;
+      }
       const decoded = await decodeSnapshot(dl.remote.json);
       if (!decoded.ok) {
         say('error', decoded.message);
         return;
       }
-      const res = importBackup(decoded.json);
+      const res = await importBackup(decoded.json);
       if (res.ok) {
         // Mark this snapshot as the synced baseline: hash the STRIPPED
         // remote snapshot, matching how uploadSnapshot records hashes.
@@ -341,7 +376,8 @@ export const SettingsView: React.FC = () => {
         });
         setSbMeta(getSyncMeta());
       }
-      say(res.ok ? 'ok' : 'error', res.message);
+      if (res.ok) say('ok', res.message);
+      else setRestoreError(res.message);
     } finally {
       setSbBusy(null);
     }
@@ -352,15 +388,13 @@ export const SettingsView: React.FC = () => {
       say('error', 'You are offline. Sync needs an internet connection — your data is safe on this device.');
       return;
     }
-    setSbBusy('sync');
-    try {
-      const json = await exportBackup();
-      const up = await uploadSnapshot(sbProfileForCalls, json);
-      if (up.ok) updateProfile({ lastSupabaseSyncAt: new Date().toISOString() });
-      setSbMeta(getSyncMeta());
-      say(up.ok ? 'ok' : 'error', up.message);
-    } finally {
-      setSbBusy(null);
+    // Remote-first + in-flight lock (P0-3 i): never upload over a newer
+    // remote copy, and never race a manual sync with auto-sync.
+    const { locked } = await withSyncLock(async () => {
+      await handleSupabaseDownloadDecision();
+    });
+    if (locked) {
+      say('warn', 'A sync is already running — your data was not overwritten. Try again in a moment.');
     }
   };
 
@@ -419,36 +453,60 @@ export const SettingsView: React.FC = () => {
    * pre-restore safety copy is always taken first (plain JSON, so it can be
    * opened anywhere), exactly as before.
    */
-  const restoreFrom = async (text: string, label: string, password?: string) => {
+  const restoreFrom = async (text: string, label: string, password?: string, opts?: { skipSafetyCopy?: boolean }) => {
     setBusy('import');
+    setRestoreError(null);
+    const diag = emptyDiagnostics(label, text);
+    diag.storageBackend = storageBackend;
+    diag.storageDurable = storageDurable;
     try {
       let json: string;
       try {
         json = await decodeBackup(text, password);
+        diag.decodeOutcome = 'ok';
       } catch (e) {
         if (e instanceof BackupPasswordError) {
+          diag.decodeOutcome = 'password-required';
+          diag.decodeError = e.message;
+          setRestoreDiag(diag);
           setPendingRestore({ text, label });
           setRestorePassword('');
           say('warn', `${e.message} Enter the backup password below to continue.`);
           return;
         }
-        say('error', `Could not open that file: ${String(e)}`);
+        diag.decodeOutcome = 'damaged';
+        diag.decodeError = String(e);
+        setRestoreDiag(diag);
+        setRestoreError(`Could not open that file: ${String(e)} See the Restore Diagnostics panel below for the exact cause.`);
         return;
       }
-      const preBackedUp = await downloadPreRestoreBackup();
-      const result = importBackup(json);
+      // Safety copy FIRST (IndexedDB fallback + file download). A failed
+      // copy does not silently proceed — the user chooses explicitly.
+      if (!opts?.skipSafetyCopy) {
+        const preBackedUp = await downloadPreRestoreBackup();
+        if (!preBackedUp) {
+          diag.decodeOutcome = 'ok';
+          setRestoreDiag(diag);
+          setUnsafeRestore({ text, label, password });
+          return;
+        }
+      }
+      const result = await importBackup(json);
+      let parsed: unknown = null;
+      try { parsed = JSON.parse(json); } catch { /* diagnostics only */ }
+      const filled = fillDiagnosticsFromParsed(diag, parsed, result.counts ?? []);
+      filled.importResult = result.message;
+      filled.restoredCount = result.restored;
+      setRestoreDiag(filled);
       if (result.ok) {
         setPendingRestore(null);
         setRestorePassword('');
         setPasteOpen(false);
         setPastedBackup('');
+        say('ok', `${result.message} (${label})`);
+      } else {
+        setRestoreError(`${result.message} See the Restore Diagnostics panel below for per-store counts.`);
       }
-      say(
-        result.ok ? (preBackedUp ? 'ok' : 'warn') : 'error',
-        preBackedUp
-          ? `${result.message} (${label})`
-          : `A safety copy of your current data could not be saved. ${result.message}`
-      );
     } finally {
       setBusy(null);
     }
@@ -460,6 +518,31 @@ export const SettingsView: React.FC = () => {
       await restoreFrom(text, name);
     } catch (err) {
       say('error', `Could not read ${name}: ${String(err)}`);
+    }
+  };
+
+  /** Drive upload with conflict handling; `force` is set only after the user chooses Keep mine. */
+  const uploadToDrive = async (force: boolean) => {
+    setGoogleBusy('up');
+    try {
+      const r = await driveUpload(await exportBackup(), {
+        password: backupPassword || undefined,
+        lastSyncAt: userProfile.lastCloudSyncAt,
+        force,
+      });
+      if (r.ok) {
+        setDriveConflict(false);
+        updateProfile({ lastCloudSyncAt: new Date().toISOString(), lastBackupAt: new Date().toISOString() });
+      }
+      if (!r.ok && /expired|revoked|sign in/i.test(r.message) && !/403|disabled|paused/i.test(r.message)) setGoogleOn(false);
+      if (r.conflict) {
+        setDriveConflict(true);
+        say('warn', `${r.message} Choose "Keep mine" below to overwrite it deliberately.`);
+      } else {
+        say(r.ok ? 'ok' : 'error', r.message);
+      }
+    } finally {
+      setGoogleBusy(null);
     }
   };
 
@@ -528,13 +611,31 @@ export const SettingsView: React.FC = () => {
     }
   };
 
-  /** Download a safety copy of the CURRENT data before any restore overwrites it. */
+  /**
+   * Safety copy of the CURRENT data before any restore overwrites it.
+   * The IndexedDB copy (recordDeviceBackup) is the reliable fallback —
+   * kept even when the file download fails. Returns true when at least
+   * one copy survived.
+   */
   const downloadPreRestoreBackup = async (): Promise<boolean> => {
     try {
       const current = await exportBackup();
       const filename = backupFilename().replace('MyPaisa-Backup-', 'MyPaisa-PreRestore-Backup-');
-      const res = downloadBackup(current, filename);
-      return res.ok;
+      let indexedOk = false;
+      try {
+        await recordDeviceBackup(current, filename);
+        indexedOk = true;
+      } catch {
+        indexedOk = false;
+      }
+      let fileOk = false;
+      try {
+        fileOk = downloadBackup(current, filename).ok;
+      } catch {
+        fileOk = false;
+      }
+      if (indexedOk) refreshDeviceBackups();
+      return indexedOk || fileOk;
     } catch {
       return false;
     }
@@ -545,6 +646,7 @@ export const SettingsView: React.FC = () => {
     // Reset immediately so picking the same file twice still fires a change.
     e.target.value = '';
     if (!file) return;
+    setPickedFile({ name: file.name, size: file.size });
 
     const reader = new FileReader();
     reader.onerror = () => say('error', 'Could not read that file.');
@@ -614,7 +716,7 @@ export const SettingsView: React.FC = () => {
           <h2 className={`text-xl font-bold tracking-tight ${heading}`}>Settings &amp; Data Vault</h2>
         </div>
         <p className={`text-xs font-medium ${sub}`}>
-          My Paisa by SIHFZ &middot; Storage, security, currency and backups.
+          My Paisa by SIHFZ &middot; Storage, security, currency and backups. &middot; Version {APP_VERSION}
         </p>
       </div>
 
@@ -630,6 +732,35 @@ export const SettingsView: React.FC = () => {
           }`}
         >
           {banner.text}
+        </div>
+      )}
+
+      {/* Persistent restore errors: stay until dismissed (P0-2 vi). */}
+      {restoreError && (
+        <div className="rounded-2xl border border-rose-500/30 bg-rose-500/10 p-4 text-xs font-semibold text-rose-500" role="alert">
+          <p>{restoreError}</p>
+          <button type="button" onClick={() => setRestoreError(null)} className="mt-2 rounded-xl border border-rose-500/40 px-3 py-1.5 text-[11px] font-bold">
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {/* Unsafe restore: safety copy failed — explicit choice required (P0-2 iv). */}
+      {unsafeRestore && (
+        <div className="rounded-2xl border border-amber-500/40 bg-amber-500/10 p-4 text-xs font-semibold text-amber-500" role="alert">
+          <p>A safety copy of your current data could not be saved, so restoring would overwrite it with no way back. You can retry, or continue without a safety copy — your current data will be replaced.</p>
+          <div className="mt-3 flex gap-2">
+            <button
+              type="button"
+              onClick={() => { const u = unsafeRestore; setUnsafeRestore(null); void restoreFrom(u.text, u.label, u.password, { skipSafetyCopy: true }); }}
+              className="rounded-xl bg-amber-500 px-4 py-2 text-[11px] font-bold text-black"
+            >
+              Continue without a safety copy
+            </button>
+            <button type="button" onClick={() => setUnsafeRestore(null)} className="rounded-xl border border-amber-500/40 px-4 py-2 text-[11px] font-bold">
+              Cancel restore
+            </button>
+          </div>
         </div>
       )}
 
@@ -765,7 +896,12 @@ export const SettingsView: React.FC = () => {
             <Upload className="h-4 w-4 text-amber-400" />
             Restore Backup
           </button>
-          <input ref={fileRef} type="file" accept=".json,.bin,application/json,text/plain" onChange={handleImportFile} className="hidden" />
+          <input ref={fileRef} type="file" accept=".json,.bin,.txt,application/json,application/octet-stream,text/plain,*/*" onChange={handleImportFile} className="hidden" />
+          {pickedFile && (
+            <p className={`text-[11px] ${sub}`}>
+              Picked: {pickedFile.name} · {(pickedFile.size / 1024).toFixed(1)} KB — read before decoding.
+            </p>
+          )}
         </div>
 
         <label className={`mb-1 mt-4 block text-xs font-semibold ${sub}`}>Backup password (optional, for new file backups)</label>
@@ -848,7 +984,7 @@ export const SettingsView: React.FC = () => {
                   </button>
                   <button
                     type="button"
-                    onClick={() => { void deleteDeviceBackup(file.name).then(refreshDeviceBackups); }}
+                    onClick={() => setConfirmDeleteDeviceBackup(file.name)}
                     className={`shrink-0 rounded-xl border px-3 py-2 text-[11px] font-bold ${softBtn}`}
                   >
                     Delete
@@ -882,13 +1018,26 @@ export const SettingsView: React.FC = () => {
                 autoCapitalize="none"
                 className={`w-full rounded-xl border px-3.5 py-2.5 font-mono text-[11px] outline-none transition-colors ${field}`}
               />
-              {pastedBackup.trim() && (
-                <p className={`mt-1 text-[11px] ${sub}`}>{describeBackupFile(pastedBackup.trim())}</p>
-              )}
+              {(() => {
+                const check = pastedBackup.trim() ? checkPastedBackup(pastedBackup.trim()) : null;
+                if (!check) return null;
+                return (
+                  <div className="mt-1 space-y-1">
+                    <p className={`text-[11px] ${sub}`}>{check.charCount.toLocaleString()} characters · {check.byteCount.toLocaleString()} bytes · {check.kind === 'envelope' ? 'encrypted backup' : check.kind === 'plain-json' ? 'plain backup' : check.kind === 'truncated' ? 'looks truncated' : 'not recognised as a backup'}</p>
+                    {check.kind === 'truncated' && (
+                      <p className="text-[11px] font-bold text-amber-500">This paste looks cut off — the backup ends mid-file. Paste the whole file contents or the restore will fail.</p>
+                    )}
+                    {check.kind === 'not-backup' && (
+                      <p className="text-[11px] font-bold text-rose-400">This does not look like a My Paisa backup. Restore is disabled until a backup is pasted.</p>
+                    )}
+                    <p className={`text-[11px] ${sub}`}>{describeBackupFile(pastedBackup.trim())}</p>
+                  </div>
+                );
+              })()}
               <div className="mt-2 flex gap-2">
                 <button
                   type="button"
-                  disabled={busy !== null || pastedBackup.trim() === ''}
+                  disabled={busy !== null || pastedBackup.trim() === '' || (() => { const c = checkPastedBackup(pastedBackup.trim()); return c.kind === 'not-backup' || c.kind === 'truncated'; })()}
                   onClick={() => void restoreFrom(pastedBackup.trim(), 'pasted backup')}
                   className="rounded-xl bg-emerald-500 px-4 py-2.5 text-xs font-bold text-black disabled:opacity-50"
                 >
@@ -906,6 +1055,9 @@ export const SettingsView: React.FC = () => {
           )}
         </div>
       </div>
+
+      {/* Restore Diagnostics (P0-2 vi) */}
+      {restoreDiag && <RestoreDiagnosticsPanel diagnostics={restoreDiag} isDark={isDark} />}
 
       {/* Supabase sync — PRIMARY (P3) */}
       <div className={`rounded-[2rem] border p-7 shadow-xl ${card}`}>
@@ -929,6 +1081,8 @@ export const SettingsView: React.FC = () => {
             <> · Last sync: {new Date(sbMeta.lastSyncAt).toLocaleString()}</>
           )}
           {sbConfigProblem && sbConfigured && <> · {sbConfigProblem}</>}
+          {supabaseConfigWarning(userProfile) && <> · {supabaseConfigWarning(userProfile)}</>}
+          {autoSyncError && <> · <span className="text-rose-400">Auto-sync failed: {autoSyncError}</span></>}
         </p>
 
         {!sbConfigured ? (
@@ -1076,6 +1230,32 @@ export const SettingsView: React.FC = () => {
                   >
                     {sbBusy === 'up' ? 'Creating…' : 'Sign up'}
                   </button>
+                  <button
+                    type="button"
+                    disabled={sbBusy !== null || !sbEmailDraft.trim()}
+                    onClick={async () => {
+                      setSbBusy('resend');
+                      const r = await supabaseResendConfirmation(sbProfileForCalls, sbEmailDraft.trim());
+                      say(r.ok ? 'ok' : 'error', r.message);
+                      setSbBusy(null);
+                    }}
+                    className={`rounded-xl border px-4 py-2.5 text-xs font-bold disabled:opacity-50 ${softBtn}`}
+                  >
+                    Resend confirmation email
+                  </button>
+                  <button
+                    type="button"
+                    disabled={sbBusy !== null || !sbEmailDraft.trim()}
+                    onClick={async () => {
+                      setSbBusy('resetpw');
+                      const r = await supabaseResetPassword(sbProfileForCalls, sbEmailDraft.trim());
+                      say(r.ok ? 'ok' : 'error', r.message);
+                      setSbBusy(null);
+                    }}
+                    className={`rounded-xl border px-4 py-2.5 text-xs font-bold disabled:opacity-50 ${softBtn}`}
+                  >
+                    Reset password
+                  </button>
                 </>
               ) : (
                 <>
@@ -1135,6 +1315,20 @@ export const SettingsView: React.FC = () => {
                 disabled={sbBusy !== null}
                 onClick={async () => {
                   setSbBusy('conflict-mine');
+                  // Re-check the remote copy right before uploading (P0-3 i):
+                  // if it changed again since the dialog opened, do not overwrite it.
+                  const recheck = await downloadSnapshot(sbProfileForCalls);
+                  if (!recheck.ok) {
+                    say('error', `Could not re-check Supabase before uploading: ${recheck.message}. Nothing was overwritten.`);
+                    setSbBusy(null);
+                    return;
+                  }
+                  if (recheck.remote && recheck.remote.updatedAt !== sbConflict.updatedAt) {
+                    setSbConflict(recheck.remote);
+                    say('warn', 'The Supabase copy changed again since this dialog opened. Review the new copy before choosing — nothing was overwritten.');
+                    setSbBusy(null);
+                    return;
+                  }
                   const up = await uploadSnapshot(sbProfileForCalls, await exportBackup());
                   setSbConflict(null);
                   setSbMeta(getSyncMeta());
@@ -1150,14 +1344,19 @@ export const SettingsView: React.FC = () => {
                 disabled={sbBusy !== null}
                 onClick={async () => {
                   setSbBusy('conflict-theirs');
-                  await downloadPreRestoreBackup();
+                  const safeTheirs = await downloadPreRestoreBackup();
+                  if (!safeTheirs) {
+                    setRestoreError('A safety copy of your current data could not be saved, so the Supabase copy was not restored. Try again — your data is unchanged.');
+                    setSbBusy(null);
+                    return;
+                  }
                   const decodedConflict = await decodeSnapshot(sbConflict.json);
                   if (!decodedConflict.ok) {
                     say('error', decodedConflict.message);
                     setSbBusy(null);
                     return;
                   }
-                  const res = importBackup(decodedConflict.json);
+                  const res = await importBackup(decodedConflict.json);
                   if (res.ok) {
                     setSyncMeta({
                       lastSyncAt: sbConflict.updatedAt,
@@ -1166,7 +1365,8 @@ export const SettingsView: React.FC = () => {
                     setSbMeta(getSyncMeta());
                   }
                   setSbConflict(null);
-                  say(res.ok ? 'ok' : 'error', res.message);
+                  if (res.ok) say('ok', res.message);
+                  else setRestoreError(res.message);
                   setSbBusy(null);
                 }}
                 className={`rounded-xl border px-4 py-2.5 text-xs font-bold disabled:opacity-50 ${softBtn}`}
@@ -1193,35 +1393,54 @@ export const SettingsView: React.FC = () => {
         </div>
 
         <p className={`mb-4 text-[11px] leading-relaxed ${sub}`}>
-          Drive is the secondary sync path — Supabase (above) is primary because it works
-          inside the APK. If your Google session expires, you will be asked to sign in
-          again instead of the sync failing silently. See GOOGLE_SYNC.md.
+          Drive is the secondary sync path — Supabase (above) is primary. On the installed
+          app, sign-in opens your system browser (native PKCE flow, custom scheme
+          com.sihfz.mypaisa:/oauth2redirect) — it does not rely on the WebView. Only the
+          drive.appdata scope is requested: one private app folder in your own Drive.
+          Uploads are encrypted envelopes, never plaintext. Setup takes about ten
+          minutes and is free; see GOOGLE_SYNC.md.
         </p>
 
-        {!isGoogleConfigured() ? (
+        <label className={`mb-1 block text-xs font-semibold ${sub}`}>Google OAuth Client ID (stored on this device only, never in backups)</label>
+        <div className="mb-4 flex flex-col gap-2 sm:flex-row">
+          <input
+            type="text"
+            value={googleClientIdDraft}
+            onChange={(e) => setGoogleClientIdDraft(e.target.value)}
+            placeholder="…apps.googleusercontent.com"
+            autoComplete="off"
+            autoCapitalize="none"
+            spellCheck={false}
+            className={`min-w-0 flex-1 rounded-xl border px-3.5 py-2.5 text-xs outline-none transition-colors ${field}`}
+          />
+          <button
+            type="button"
+            onClick={() => {
+              const id = googleClientIdDraft.trim();
+              updateProfile({ googleClientId: id || undefined });
+              say('ok', id ? 'Google Client ID saved on this device.' : 'Google Client ID cleared.');
+            }}
+            className="rounded-xl bg-emerald-500 px-4 py-2.5 text-xs font-bold text-black"
+          >
+            Save Client ID
+          </button>
+        </div>
+        {(googleEmail || userProfile.googleEmail) && (
+          <p className={`mb-4 text-[11px] ${sub}`}>
+            Signed in as: <strong>{googleEmail ?? userProfile.googleEmail}</strong>
+          </p>
+        )}
+
+        {!isGoogleConfigured() && !userProfile.googleClientId ? (
           <div className={`rounded-2xl border p-4 ${inset}`}>
             <p className={`text-[11px] font-medium leading-relaxed ${sub}`}>
               Not configured yet. Google sync needs an OAuth Client ID that only you can create —
               it cannot be shipped inside the app, because anything bundled in an APK is readable
-              by everyone who installs it. Setup takes about ten minutes and is free; see
-              GOOGLE_SYNC.md. Until then, Share Backup above works everywhere.
-            </p>
-          </div>
-        ) : isEmbeddedWebView() ? (
-          <div className="rounded-2xl border border-amber-500/30 bg-amber-500/10 p-4">
-            <p className="text-[11px] font-medium leading-relaxed text-amber-500">
-              Google blocks sign-in inside app WebViews, so this will not work in the installed
-              APK without the native Google Auth plugin. It works in the hosted or installed web
-              version. Supabase sync (above) and Share Backup work here regardless — use those
-              in the APK.
+              by everyone who installs it. Until then, Share Backup above works everywhere.
             </p>
           </div>
         ) : (
           <>
-            <p className={`mb-4 text-[11px] leading-relaxed ${sub}`}>
-              Signs in with your Google account and keeps one backup file in a private app folder
-              in your own Drive. It cannot see any of your other Drive files.
-            </p>
             <div className="flex flex-wrap gap-2">
               {!googleOn ? (
                 <button
@@ -1231,6 +1450,11 @@ export const SettingsView: React.FC = () => {
                     setGoogleBusy('in');
                     const r = await signInWithGoogle();
                     setGoogleOn(r.ok);
+                    if (r.ok) {
+                      const email = currentGoogleEmail();
+                      setGoogleEmail(email);
+                      if (email) updateProfile({ googleEmail: email });
+                    }
                     say(r.ok ? 'ok' : 'error', r.message);
                     setGoogleBusy(null);
                   }}
@@ -1243,16 +1467,7 @@ export const SettingsView: React.FC = () => {
                   <button
                     type="button"
                     disabled={googleBusy !== null}
-                    onClick={async () => {
-                      setGoogleBusy('up');
-                      const r = await driveUpload(await exportBackup());
-                      if (r.ok) updateProfile({ lastCloudSyncAt: new Date().toISOString(), lastBackupAt: new Date().toISOString() });
-                      // Expired/revoked token: the session is already cleared
-                      // in googleSync — reflect signed-out state honestly.
-                      if (!r.ok && /expired/i.test(r.message)) setGoogleOn(false);
-                      say(r.ok ? 'ok' : 'error', r.message);
-                      setGoogleBusy(null);
-                    }}
+                    onClick={() => void uploadToDrive(driveConflict)}
                     className={`flex items-center gap-2 rounded-xl border px-4 py-2.5 text-xs font-bold ${softBtn}`}
                   >
                     <CloudUpload className="h-3.5 w-3.5 text-emerald-500" />
@@ -1265,16 +1480,22 @@ export const SettingsView: React.FC = () => {
                       setGoogleBusy('down');
                       const r = await driveDownload();
                       if (r.json) {
-                        await downloadPreRestoreBackup();
+                        const safeDrive = await downloadPreRestoreBackup();
+                        if (!safeDrive) {
+                          setRestoreError('A safety copy of your current data could not be saved, so the Drive backup was not restored. Try again — your data is unchanged.');
+                          setGoogleBusy(null);
+                          return;
+                        }
                         const decodedDrive = await decodeSnapshot(r.json);
                         if (!decodedDrive.ok) {
                           say('error', decodedDrive.message);
                         } else {
-                          const res = importBackup(decodedDrive.json);
-                          say(res.ok ? 'ok' : 'error', res.message);
+                          const res = await importBackup(decodedDrive.json);
+                          if (res.ok) say('ok', res.message);
+                          else setRestoreError(res.message);
                         }
                       } else {
-                        if (/expired/i.test(r.message)) setGoogleOn(false);
+                        if (/expired|revoked|sign in/i.test(r.message) && !/403|disabled|paused/i.test(r.message)) setGoogleOn(false);
                         say('error', r.message);
                       }
                       setGoogleBusy(null);
@@ -1286,7 +1507,7 @@ export const SettingsView: React.FC = () => {
                   </button>
                   <button
                     type="button"
-                    onClick={() => { signOutGoogle(); setGoogleOn(false); say('ok', 'Signed out of Google.'); }}
+                    onClick={() => { signOutGoogle(); setGoogleOn(false); setGoogleEmail(null); say('ok', 'Signed out of Google.'); }}
                     className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-2.5 text-xs font-bold text-rose-500"
                   >
                     Sign out
@@ -1294,6 +1515,29 @@ export const SettingsView: React.FC = () => {
                 </>
               )}
             </div>
+            {driveConflict && (
+              <div className="mt-4 rounded-2xl border border-amber-500/30 bg-amber-500/10 p-4">
+                <p className="text-xs font-bold text-amber-500">Drive conflict — the backup in Drive is newer than your last Drive sync.</p>
+                <p className={`mt-1 text-[11px] leading-relaxed ${sub}`}>Uploading would overwrite it. Restore from Drive first to keep it, or choose Keep mine to overwrite it deliberately.</p>
+                <div className="mt-3 flex gap-2">
+                  <button
+                    type="button"
+                    disabled={googleBusy !== null}
+                    onClick={() => void uploadToDrive(true)}
+                    className="rounded-xl bg-amber-500 px-4 py-2 text-xs font-bold text-black disabled:opacity-50"
+                  >
+                    Keep mine (upload anyway)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDriveConflict(false)}
+                    className={`rounded-xl border px-4 py-2 text-xs font-bold ${softBtn}`}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            )}
             {userProfile.lastCloudSyncAt && (
               <p className={`mt-3 text-[11px] ${sub}`}>
                 Last Drive sync: {new Date(userProfile.lastCloudSyncAt).toLocaleString()}
@@ -1527,7 +1771,7 @@ export const SettingsView: React.FC = () => {
 
             {aiProviderDraft === 'custom' && (
               <>
-                <label className={`mb-1 block text-xs font-semibold ${sub}`}>Base URL (OpenAI-compatible)</label>
+                <label className={`mb-1 block text-xs font-semibold ${sub}`}>Base URL (OpenAI-compatible, https only)</label>
                 <input
                   type="text"
                   value={customBaseUrlDraft}
@@ -1538,6 +1782,9 @@ export const SettingsView: React.FC = () => {
                   spellCheck={false}
                   className={`mb-3 w-full rounded-xl border px-3.5 py-2.5 text-xs outline-none transition-colors ${field}`}
                 />
+                {customBaseUrlDraft.trim() && validateCustomBaseUrl(customBaseUrlDraft.trim()) && (
+                  <p className="mb-3 text-[11px] font-semibold text-rose-400" role="alert">{validateCustomBaseUrl(customBaseUrlDraft.trim())}</p>
+                )}
               </>
             )}
 
@@ -1555,7 +1802,7 @@ export const SettingsView: React.FC = () => {
                 disabled={aiTesting}
                 className={`rounded-xl border px-4 py-2.5 text-xs font-bold transition-colors disabled:opacity-50 ${softBtn}`}
               >
-                {aiTesting ? 'Testing…' : 'Test Connection'}
+                {aiTesting ? 'Testing…' : 'Test Connection (tests the unsaved drafts above)'}
               </button>
               {aiKeyFieldFor(aiProviderDraft) && userProfile[aiKeyFieldFor(aiProviderDraft)!] && (
                 <button
@@ -1666,10 +1913,7 @@ export const SettingsView: React.FC = () => {
                           setCatMsg(`“${d.main}${d.sub ? ` • ${d.sub}` : ''}” is used by ${used} transaction(s). Type a main category below to reassign them to, then delete again.`);
                           return;
                         }
-                        if (!window.confirm(`Delete “${d.main}${d.sub ? ` • ${d.sub}` : ''}”?${used > 0 ? ` ${used} transaction(s) will move to “${reassignDraft.trim()}”.` : ''}`)) return;
-                        const res = deleteCategory(d.id, used > 0 ? reassignDraft.trim() : undefined);
-                        setCatMsg(res.message);
-                        setReassignDraft('');
+                        setConfirmDeleteCategory({ id: d.id, label: `${d.main}${d.sub ? ` • ${d.sub}` : ''}`, used, reassign: used > 0 ? reassignDraft.trim() : '' });
                       }}
                       className="text-[11px] font-bold text-rose-400"
                     >
@@ -1696,10 +1940,7 @@ export const SettingsView: React.FC = () => {
         <div className="flex flex-wrap items-center gap-3">
           <button
             type="button"
-            onClick={() => {
-              loadDemoData();
-              say('ok', 'Sample data loaded. Use Clear All Records to remove it again.');
-            }}
+            onClick={() => setConfirmLoadSample(true)}
             className={`flex items-center gap-2 rounded-2xl border px-5 py-3 text-xs font-bold uppercase tracking-wider transition-colors ${softBtn}`}
           >
             <Beaker className="h-4 w-4 text-cyan-400" /> Load Sample Data
@@ -1778,6 +2019,49 @@ export const SettingsView: React.FC = () => {
           Data stored locally on this device only
         </p>
       </div>
+
+      <ConfirmDialog
+        open={confirmDeleteCategory !== null}
+        title="Delete this category?"
+        message={confirmDeleteCategory ? `Delete “${confirmDeleteCategory.label}”?${confirmDeleteCategory.used > 0 ? ` ${confirmDeleteCategory.used} transaction(s) will move to “${confirmDeleteCategory.reassign}”.` : ''}` : ''}
+        confirmLabel="Delete category"
+        onConfirm={() => {
+          if (confirmDeleteCategory) {
+            const res = deleteCategory(confirmDeleteCategory.id, confirmDeleteCategory.used > 0 ? confirmDeleteCategory.reassign : undefined);
+            setCatMsg(res.message);
+            setReassignDraft('');
+          }
+          setConfirmDeleteCategory(null);
+        }}
+        onCancel={() => setConfirmDeleteCategory(null)}
+      />
+      <ConfirmDialog
+        open={confirmLoadSample}
+        title="Load sample data?"
+        message="Sample records will be added alongside your real records. A safety copy of your current data is saved to this phone first, so you can restore it afterwards."
+        confirmLabel="Save safety copy & load sample data"
+        destructive={false}
+        onConfirm={() => {
+          setConfirmLoadSample(false);
+          void (async () => {
+            const safe = await downloadPreRestoreBackup();
+            loadDemoData();
+            say(safe ? 'ok' : 'warn', safe ? 'Sample data loaded. A safety copy was saved to this phone — restore it from "Backups on this phone" to undo. Use Clear All Records to remove sample data again.' : 'Sample data loaded, but the safety copy could not be saved. Use Clear All Records to remove it again.');
+          })();
+        }}
+        onCancel={() => setConfirmLoadSample(false)}
+      />
+      <ConfirmDialog
+        open={confirmDeleteDeviceBackup !== null}
+        title="Delete this device backup?"
+        message={confirmDeleteDeviceBackup ? `"${confirmDeleteDeviceBackup}" will be removed from this phone. Your ledger is not affected.` : ''}
+        confirmLabel="Delete backup"
+        onConfirm={() => {
+          if (confirmDeleteDeviceBackup) void deleteDeviceBackup(confirmDeleteDeviceBackup).then(refreshDeviceBackups);
+          setConfirmDeleteDeviceBackup(null);
+        }}
+        onCancel={() => setConfirmDeleteDeviceBackup(null)}
+      />
     </div>
   );
 };

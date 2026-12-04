@@ -77,10 +77,33 @@ const MainContent: React.FC = () => {
   }, [goBack, setIsMobileMenuOpen]);
   useAndroidBackButton(isMobileMenuOpen || modalDepth > 0 || canGoBack, handleHardwareBack);
 
+  // P1-11: Escape behaves like hardware Back on desktop/web — drawer,
+  // then topmost modal/inline form, then tab history.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (menuOpenRef.current) {
+        setIsMobileMenuOpen(false);
+        return;
+      }
+      if (handleModalBack()) return;
+      if (canGoBack) goBack();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [canGoBack, goBack, setIsMobileMenuOpen]);
+
+  // P2: keep the browser/chrome theme-color in step with the app theme
+  // (dark boot/status-bar in light mode looked broken).
+  useEffect(() => {
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute('content', isDark ? '#09090B' : '#F4F5F7');
+  }, [isDark]);
+
   // The splash covers hydration, so the user never sees an empty dashboard
   // full of zeroes while the database is still being read.
   if (!splashDone) {
-    return <SplashScreen loading={isLoading} onDone={handleSplashDone} />;
+    return <SplashScreen loading={isLoading} onDone={handleSplashDone} isDark={isDark} />;
   }
 
   // BUGFIX: the PIN toggle in Settings previously did nothing at all.
@@ -107,6 +130,7 @@ const MainContent: React.FC = () => {
       case 'memories':
         return <MemoriesView />;
       case 'ai_assistant':
+      case 'ai': // alias (Dashboard "Ask the assistant" sets 'ai') — context normalises it too
         return <AiAssistantView />;
       case 'analytics':
         return <AnalyticsView />;

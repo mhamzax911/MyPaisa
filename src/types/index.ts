@@ -87,6 +87,14 @@ export interface Transaction {
   taxFeeAmount?: number;
   /** Optional photo of the bill/receipt, stored as a compressed data URL. */
   receiptImage?: string;
+  /** Newer receipt shape (v3.3): receiptImages[0] is the same photo. Readers must accept both (v4.2 P0-2 viii). */
+  receiptImages?: string[];
+  /**
+   * v4.2 History person field: the global registry person this record is
+   * about. Distinct from relatedId/linkedEntryId (wallet links) — this is
+   * the person the user picked in the History/transaction form.
+   */
+  personId?: string;
   tags?: string[];
   isPending?: boolean;
   pendingNote?: string;
@@ -267,6 +275,24 @@ export interface GroupExpense {
 }
 
 /**
+ * A first-class settlement payment inside a group (v4.2, D11): one member
+ * pays another to clear part of a balance. Wallet-neutral by default,
+ * history-visible by default, applied in balance computation, and NEVER
+ * counted in expense totals. Editing/deleting expenses is no longer the
+ * only way to clear a balance.
+ */
+export interface GroupSettlement {
+  id: string;
+  date: string; // ISO string
+  fromPersonId: string;
+  toPersonId: string;
+  amount: number;
+  notes?: string;
+  includeInHistory?: boolean;
+  createdAt: string;
+}
+
+/**
  * A borrow/lend group (e.g. a hostel mess). The group ledger is SEPARATE
  * from person lent/borrowed nets — group activity never changes them.
  * Members are BorrowLendPerson ids; a member removed with a non-zero
@@ -278,6 +304,8 @@ export interface BorrowLendGroup {
   memberIds: string[];
   removedMemberIds?: string[];
   expenses: GroupExpense[];
+  /** Recorded settlement payments (v4.2). Absent = none yet. */
+  settlements?: GroupSettlement[];
   createdAt: string;
 }
 
@@ -329,6 +357,13 @@ export interface UserProfile {
   hasCompletedAccountSetup?: boolean;
   /** Google account email once Drive backup is connected. */
   googleEmail?: string;
+  /**
+   * The user's OWN Google OAuth Client ID for Drive sync (v3.3 flow,
+   * restored in v4.2). Runtime setting only: stored on this device,
+   * NEVER hardcoded, NEVER written into a backup file (stripped on
+   * export/import like other local-only credentials).
+   */
+  googleClientId?: string;
   /** ISO timestamp of the last successful Google Drive sync. */
   lastCloudSyncAt?: string;
   /** User's own free Gemini API key — enables real-time AI chat directly

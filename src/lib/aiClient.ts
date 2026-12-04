@@ -119,11 +119,74 @@ export function aiConfigUsable(config: AiConfig): boolean {
   return true;
 }
 
-/** Short label for the AI view header, e.g. "Live AI (Groq)" or "Offline". */
+/**
+ * Short label for the AI view header, e.g. "Live AI (Groq)" or "Offline".
+ * Honest by construction (P2): it says "Live" ONLY when a key + model
+ * are actually configured and usable — a selected provider with no key
+ * shows "Offline", never a live label for an answer built on-device.
+ */
 export function aiDisplayName(profile: UserProfile): string {
   const config = resolveAiConfig(profile);
   if (!aiConfigUsable(config)) return 'Offline';
   return `Live AI (${AI_PROVIDER_LABELS[config.provider]})`;
+}
+
+/**
+ * Validate a live provider's insight JSON before it is shown (P1-7):
+ * a malformed shape falls back to the offline engine instead of
+ * rendering invented/partial figures. Returns the insight, or null.
+ */
+export function validateAiInsight(value: unknown): AiInsight | null {
+  if (!value || typeof value !== 'object') return null;
+  const v = value as Record<string, unknown>;
+  if (typeof v.healthScore !== 'number' || !Number.isFinite(v.healthScore)) return null;
+  if (typeof v.summary !== 'string' || !v.summary.trim()) return null;
+  if (!Array.isArray(v.highlights) || !v.highlights.every((x) => typeof x === 'string')) return null;
+  if (!Array.isArray(v.suggestions) || !v.suggestions.every((x) => typeof x === 'string')) return null;
+  if (v.spendingHabitRisk !== 'low' && v.spendingHabitRisk !== 'medium' && v.spendingHabitRisk !== 'high') return null;
+  if (typeof v.predictedNextMonthExpense !== 'number' || !Number.isFinite(v.predictedNextMonthExpense)) return null;
+  return {
+    healthScore: Math.max(0, Math.min(100, Math.round(v.healthScore))),
+    summary: v.summary,
+    highlights: v.highlights as string[],
+    suggestions: v.suggestions as string[],
+    spendingHabitRisk: v.spendingHabitRisk,
+    predictedNextMonthExpense: Math.max(0, v.predictedNextMonthExpense),
+    source: 'live',
+  };
+}
+
+/** Parse provider text (fences tolerated) into a validated insight, or null when the shape is wrong. */
+export function parseAiInsightJson(text: string): AiInsight | null {
+  const cleaned = text.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+  try {
+    return validateAiInsight(JSON.parse(cleaned));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Validate a Custom provider base URL (P2): https only, and no doubled
+ * path — a pasted full endpoint ("…/v1/chat/completions") is normalised
+ * by stripping the endpoint segment, never doubled by the caller.
+ */
+export function validateCustomBaseUrl(raw: string): string | null {
+  const url = raw.trim();
+  if (!url) return 'Enter the Custom provider base URL.';
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return 'That base URL is not a valid URL. Copy it from the provider (it should start with https://).';
+  }
+  if (parsed.protocol !== 'https:') return 'The Custom provider base URL must start with https:// — keys must never travel over plain http.';
+  return null;
+}
+
+/** Normalise a base URL: strip a trailing /chat/completions segment and trailing slashes so the caller never doubles the path. */
+export function normalizeBaseUrl(raw: string): string {
+  return raw.trim().replace(/\/+$/, '').replace(/\/chat\/completions$/i, '');
 }
 
 export type AiErrorKind = 'invalid-key' | 'quota' | 'network' | 'empty' | 'other';
@@ -142,8 +205,11 @@ export interface ClassifiedAiError {
  */
 export function classifyAiError(error: unknown): ClassifiedAiError {
   const raw = error instanceof Error ? error.message : String(error ?? '');
-  const statusMatch = raw.match(/\b(401|403|429)\b/);
-  const status = statusMatch ? Number(statusMatch[1]) : null;
+  // P2: honour a numeric status carried on the error object itself
+  // (fetch wrappers), not only a status mentioned in the message text.
+  const carried = (error as { status?: unknown } | null)?.status;
+  const statusMatch = raw.match(/\b(401|403|429|500|502|503)\b/);
+  const status = typeof carried === 'number' ? carried : statusMatch ? Number(statusMatch[1]) : null;
   if (status === 401 || status === 403 || /invalid.{0,20}(api[ -]?key|key)|unauthorized|incorrect api key/i.test(raw)) {
     return {
       kind: 'invalid-key',
@@ -212,6 +278,10 @@ async function callGemini(
   userText: string,
   opts: { json?: boolean }
 ): Promise<string> {
+  // NOTE (documented provider pattern, kept deliberately): Gemini's
+  // generateContent endpoint takes the key as a query parameter — the
+  // key is sent ONLY to Google's own endpoint, over https, and is
+  // never logged or stored anywhere by this call.
   const res = await fetchWithTimeout(
     `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(config.model)}:generateContent?key=${encodeURIComponent(config.apiKey)}`,
     {
@@ -242,7 +312,7 @@ async function callOpenAiCompatible(
   userText: string,
   opts: { json?: boolean }
 ): Promise<string> {
-  const base = config.baseUrl.replace(/\/+$/, '');
+  const base = normalizeBaseUrl(config.baseUrl);
   const res = await fetchWithTimeout(`${base}/chat/completions`, {
     method: 'POST',
     headers: {
@@ -261,7 +331,13 @@ async function callOpenAiCompatible(
   }, AI_TIMEOUT_MS);
   if (!res.ok) throw new Error(await readErrorText(res));
   const data = await res.json();
-  const text = data?.choices?.[0]?.message?.content ?? '';
+  const content = data?.choices?.[0]?.message?.content;
+  // P2: some providers return content as an array of parts
+  // ([{type:'text', text:'…'}]) or an empty array — join parts, and
+  // treat an empty array exactly like an empty string.
+  const text = Array.isArray(content)
+    ? content.map((p: { text?: string } | string) => (typeof p === 'string' ? p : p.text ?? '')).join('')
+    : content ?? '';
   if (typeof text !== 'string' || !text.trim()) throw new Error('The provider returned an empty response.');
   return text;
 }

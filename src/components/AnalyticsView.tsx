@@ -64,7 +64,12 @@ export const AnalyticsView: React.FC = () => {
    * cleared this month's remaining bills right now — what would I actually
    * have left?" The single number the user asked for.
    */
-  const bottomLine = currentBalance + totalLent - totalBorrowed - unpaidFixedAmount;
+  // P1-12: netWorth ALREADY includes +lent −borrowed, so when no wallets
+  // exist the lent/borrowed terms must not be added a second time. With
+  // wallets, account balances are cash-on-hand (lending already left the
+  // wallet), so collecting debts / repaying is added there.
+  const bottomLine =
+    (accounts.length > 0 ? currentBalance + totalLent - totalBorrowed : netWorth) - unpaidFixedAmount;
 
 
   // Timeframe filter state
@@ -456,7 +461,9 @@ export const AnalyticsView: React.FC = () => {
             and cleared this month's remaining bills — right now.
           </p>
           <p className="text-[10px] mp-text-3 mt-2">
-            {money(currentBalance)} balance + {money(totalLent)} to receive − {money(totalBorrowed)} to pay − {money(unpaidFixedAmount)} unpaid bills
+            {accounts.length > 0
+              ? `${money(currentBalance)} balance + ${money(totalLent)} to receive − ${money(totalBorrowed)} to pay − ${money(unpaidFixedAmount)} unpaid bills`
+              : `${money(netWorth)} net position − ${money(unpaidFixedAmount)} unpaid bills`}
           </p>
         </div>
 

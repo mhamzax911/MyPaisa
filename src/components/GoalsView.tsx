@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useFinancials } from '../state/FinancialContext';
 import { useModalBack } from '../lib/modalStack';
+import { ConfirmDialog } from './ConfirmDialog';
 import { Target, Plus, Shield, Laptop, Plane, Trophy, Trash2, ArrowUpRight, ArrowDownLeft, HandCoins, Pencil, X } from 'lucide-react';
 
 export const GoalsView: React.FC = () => {
@@ -24,6 +25,10 @@ export const GoalsView: React.FC = () => {
   const [fundAffectsWallet, setFundAffectsWallet] = useState(false);
   const [fundWalletId, setFundWalletId] = useState('');
   const [fundMsg, setFundMsg] = useState('');
+  const [confirmDeleteGoalId, setConfirmDeleteGoalId] = useState<string | null>(null);
+  const [confirmDeleteContribution, setConfirmDeleteContribution] = useState<{ goalId: string; contributionId: string } | null>(null);
+  const [goalMsg, setGoalMsg] = useState('');
+  const [returnWalletId, setReturnWalletId] = useState('');
   const [createAffectsWallet, setCreateAffectsWallet] = useState(false);
   const [createWalletId, setCreateWalletId] = useState('');
   const [createMsg, setCreateMsg] = useState('');
@@ -238,6 +243,13 @@ export const GoalsView: React.FC = () => {
 
       {/* Goals Grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+        {goals.length === 0 && !isAdding && (
+          <div className={`rounded-[2rem] border p-10 text-center shadow-xl ${isDark ? 'bg-[#131316] border-zinc-800' : 'bg-white border-zinc-200'}`}>
+            <Target className="mx-auto mb-3 h-9 w-9 text-indigo-500" />
+            <p className="text-sm font-bold">No savings goals yet</p>
+            <p className="mt-1 text-xs text-zinc-500">Create your first goal — an emergency fund, a purchase, or a trip — and track deposits toward it.</p>
+          </div>
+        )}
         {goals.map((g) => {
           const percent = Math.min(100, Math.round((g.currentAmount / g.targetAmount) * 100));
           const remaining = Math.max(0, g.targetAmount - g.currentAmount);
@@ -277,7 +289,7 @@ export const GoalsView: React.FC = () => {
                     </button>
                     <button
                       onClick={() => {
-                        if (window.confirm(`Delete goal "${g.title}"? Its contribution history will be removed. Wallet balances are NOT changed by deleting a goal.`)) deleteGoal(g.id);
+                        setConfirmDeleteGoalId(g.id);
                       }}
                       className="p-1.5 text-zinc-500 hover:text-rose-500 hover:bg-zinc-800 rounded-lg"
                       aria-label={`Delete ${g.title}`}
@@ -326,7 +338,8 @@ export const GoalsView: React.FC = () => {
                       e.preventDefault();
                       const t = parseFloat(editTarget);
                       if (!editTitle.trim() || Number.isNaN(t) || t <= 0) return;
-                      updateGoal({ ...g, title: editTitle.trim(), targetAmount: t, deadline: editDeadline, notes: editNotes });
+                      const upd = updateGoal({ ...g, title: editTitle.trim(), targetAmount: t, deadline: editDeadline, notes: editNotes });
+                      setGoalMsg(upd.warning ?? '');
                       setEditingGoal(null);
                     }}
                   >
@@ -365,7 +378,7 @@ export const GoalsView: React.FC = () => {
                           <button
                             type="button"
                             onClick={() => {
-                              if (window.confirm('Delete this contribution? Any wallet move it made will be reversed.')) deleteGoalContribution(g.id, c.id);
+                              setConfirmDeleteContribution({ goalId: g.id, contributionId: c.id });
                             }}
                             className="shrink-0 text-rose-400"
                             aria-label="Delete contribution"
@@ -411,18 +424,29 @@ export const GoalsView: React.FC = () => {
 
       {/* Fund Action Modal (Deposit or Withdrawal) */}
       {selectedGoalId && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
-          <div className={`w-full max-w-sm rounded-2xl border p-6 shadow-2xl ${
-            isDark ? 'border-zinc-800 bg-[#09090B] text-white' : 'border-zinc-200 bg-white text-zinc-900'
-          }`}>
-            <h3 className="text-sm font-bold mb-1">
-              {actionType === 'deposit' ? 'Deposit Funds to Savings Goal' : 'Withdraw Funds from Savings Goal'}
-            </h3>
-            <p className="text-xs text-zinc-500 mb-4">
-              {actionType === 'deposit' ? 'Add funds towards reaching your goal.' : 'Deduct funds from this goal target.'}
-            </p>
+        <div className="mp-modal-wrap bg-black/80 backdrop-blur-sm" onClick={() => setSelectedGoalId(null)} role="presentation">
+          <div
+            className={`mp-modal ${isDark ? 'text-white' : 'text-zinc-900'}`}
+            onClick={(e) => e.stopPropagation()}
+            role="dialog"
+            aria-modal="true"
+            aria-label={actionType === 'deposit' ? 'Deposit funds to savings goal' : 'Withdraw funds from savings goal'}
+          >
+            <div className="mp-modal-head flex items-center justify-between gap-2 p-5">
+              <div>
+                <h3 className="text-sm font-bold">
+                  {actionType === 'deposit' ? 'Deposit Funds to Savings Goal' : 'Withdraw Funds from Savings Goal'}
+                </h3>
+                <p className="text-xs text-zinc-500">
+                  {actionType === 'deposit' ? 'Add funds towards reaching your goal.' : 'Deduct funds from this goal target.'}
+                </p>
+              </div>
+              <button type="button" onClick={() => setSelectedGoalId(null)} className="rounded-lg p-1 text-zinc-500 hover:bg-zinc-800/50" aria-label="Close">
+                ✕
+              </button>
+            </div>
 
-            <form onSubmit={handleFundSubmit} className="flex flex-col gap-4">
+            <form onSubmit={handleFundSubmit} className="mp-modal-body flex flex-col gap-4 p-5">
               <div>
                 <label className="text-xs font-medium text-zinc-500 block mb-1">
                   Amount ({userProfile.currencySymbol}) *
@@ -457,7 +481,7 @@ export const GoalsView: React.FC = () => {
                 <p className="mt-2 text-[11px] text-zinc-500">A history record is created for every wallet move.</p>
               </div>
 
-              <div className="flex justify-end gap-2 pt-2">
+              <div className="mp-modal-foot flex justify-end gap-2 p-4">
                 <button
                   type="button"
                   onClick={() => setSelectedGoalId(null)}
@@ -478,6 +502,51 @@ export const GoalsView: React.FC = () => {
           </div>
         </div>
       )}
+      {goalMsg && <p className="text-xs font-semibold text-amber-400" role="alert">{goalMsg}</p>}
+      {confirmDeleteGoalId !== null && accounts.length > 0 && (
+        <label className="block text-xs font-semibold text-zinc-400">
+          Return all saved money to one wallet instead (optional — otherwise each contribution returns to its own wallet)
+          <select
+            value={returnWalletId}
+            onChange={(e) => setReturnWalletId(e.target.value)}
+            className={`mt-1 w-full rounded-xl border px-3 py-2.5 text-sm ${isDark ? 'border-zinc-800 bg-zinc-900 text-white' : 'border-zinc-200 bg-zinc-50 text-black'}`}
+          >
+            <option value="">Each contribution to its own wallet</option>
+            {accounts.map((a) => (
+              <option key={a.id} value={a.id}>{a.name}</option>
+            ))}
+          </select>
+        </label>
+      )}
+      <ConfirmDialog
+        open={confirmDeleteGoalId !== null}
+        title="Delete this goal?"
+        message="Saved money is returned to the wallet(s) it came from, and a compensating history record is written — deleting a goal never silently loses wallet money. Pick a wallet below to return everything to one wallet instead."
+        confirmLabel="Delete goal & return money"
+        onConfirm={() => {
+          if (confirmDeleteGoalId) {
+            const res = deleteGoal(confirmDeleteGoalId, returnWalletId ? { returnToAccountId: returnWalletId } : undefined);
+            setGoalMsg(res.message);
+          }
+          setConfirmDeleteGoalId(null);
+          setReturnWalletId('');
+        }}
+        onCancel={() => {
+          setConfirmDeleteGoalId(null);
+          setReturnWalletId('');
+        }}
+      />
+      <ConfirmDialog
+        open={confirmDeleteContribution !== null}
+        title="Delete this contribution?"
+        message="Any wallet move it made will be reversed."
+        confirmLabel="Delete contribution"
+        onConfirm={() => {
+          if (confirmDeleteContribution) deleteGoalContribution(confirmDeleteContribution.goalId, confirmDeleteContribution.contributionId);
+          setConfirmDeleteContribution(null);
+        }}
+        onCancel={() => setConfirmDeleteContribution(null)}
+      />
     </div>
   );
 };

@@ -198,8 +198,8 @@ export const Navigation: React.FC = () => {
           <span className="text-[9px] font-extrabold text-amber-500 mt-0.5 uppercase tracking-wider">+ Log</span>
         </button>
 
-        {/* Item Tracker Tab */}
-        {mobileBottomItems.slice(2, 3).map((item) => {
+        {/* Item Tracker + AI Pilot tabs (P2: the 4th entry was sliced out and unreachable) */}
+        {mobileBottomItems.slice(2, 4).map((item) => {
           const Icon = item.icon;
           const isActive = activeTab === item.id;
           return (

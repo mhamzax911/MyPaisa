@@ -23,6 +23,8 @@ import {
   X,
 } from 'lucide-react';
 import { useFinancials } from '../state/FinancialContext';
+import { ConfirmDialog } from './ConfirmDialog';
+import { useModalBack } from '../lib/modalStack';
 import { MainCategory, FinancialAccountType } from '../types';
 import { mapMethodToLegacy } from '../lib/money';
 import { Logo } from './Logo';
@@ -96,6 +98,7 @@ export const DashboardView: React.FC = () => {
     setActiveTab,
     addTransaction,
     toggleFixedObligationPaid,
+    recordFixedObligationPayment,
     deleteFixedObligation,
     addFixedObligation,
     updateProfile,
@@ -116,6 +119,17 @@ export const DashboardView: React.FC = () => {
   const [billAmount, setBillAmount] = useState('');
   const [billDay, setBillDay] = useState('1');
   const [billError, setBillError] = useState('');
+  const [confirmDeleteBillId, setConfirmDeleteBillId] = useState<string | null>(null);
+  const [recordPayBillId, setRecordPayBillId] = useState<string | null>(null);
+  const [recordPayWalletId, setRecordPayWalletId] = useState('');
+  const [recordPayMsg, setRecordPayMsg] = useState('');
+  const [confirmToggleBillId, setConfirmToggleBillId] = useState<string | null>(null);
+
+  // P1-11: hardware Back consumes the add-bill form before popping the tab.
+  useModalBack(isAddingBill, () => {
+    setIsAddingBill(false);
+    return true;
+  });
 
   const heroBalance = accounts.length > 0 ? dashboardNet : netWorth;
 
@@ -226,7 +240,7 @@ export const DashboardView: React.FC = () => {
   };
 
   return (
-    <div className="flex flex-col gap-4 pb-28">
+    <div className="flex flex-col gap-4">
       {/* ===================== 1. IDENTITY + BALANCE ===================== */}
       <section
         className="relative overflow-hidden rounded-[1.75rem] p-5 sm:p-6"
@@ -658,7 +672,15 @@ export const DashboardView: React.FC = () => {
               <div key={o.id} className="mp-inset flex items-center gap-3 p-3.5">
                 <button
                   type="button"
-                  onClick={() => toggleFixedObligationPaid(o.id)}
+                  onClick={() => {
+                    if (o.isPaid) {
+                      toggleFixedObligationPaid(o.id);
+                    } else {
+                      setRecordPayBillId(o.id);
+                      setRecordPayWalletId(accounts[0]?.id ?? '');
+                      setRecordPayMsg('');
+                    }
+                  }}
                   className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full border-2 transition-colors ${
                     o.isPaid ? 'border-emerald-500 bg-emerald-500' : 'border-zinc-600'
                   }`}
@@ -682,11 +704,7 @@ export const DashboardView: React.FC = () => {
 
                 <button
                   type="button"
-                  onClick={() => {
-                    if (window.confirm(`Delete "${o.title}"? This cannot be undone.`)) {
-                      deleteFixedObligation(o.id);
-                    }
-                  }}
+                  onClick={() => setConfirmDeleteBillId(o.id)}
                   className="mp-tap flex shrink-0 items-center justify-center rounded-xl text-zinc-500 hover:text-rose-400"
                   aria-label={`Delete ${o.title}`}
                   title="Delete bill"
@@ -704,6 +722,85 @@ export const DashboardView: React.FC = () => {
           </p>
         )}
       </section>
+
+      {recordPayBillId && (() => {
+        const bill = fixedObligations.find((o) => o.id === recordPayBillId);
+        if (!bill) return null;
+        return (
+          <div className="mp-card p-5">
+            <h3 className="text-sm font-bold">Mark “{bill.title}” paid</h3>
+            <p className="mt-1 text-[11px] leading-relaxed mp-text-3">
+              Ticking the circle alone is only a reminder — it does not record a payment or move wallet money.
+              Record the payment here to create the expense and wallet move.
+            </p>
+            <label className="mt-3 block text-xs font-semibold mp-text-2">
+              Wallet to pay from
+              <select
+                value={recordPayWalletId}
+                onChange={(e) => setRecordPayWalletId(e.target.value)}
+                className="mt-1 w-full rounded-xl border border-zinc-800 bg-zinc-900 px-3 py-2.5 text-sm"
+              >
+                <option value="">Ledger only (no wallet move)</option>
+                {accounts.map((a) => (
+                  <option key={a.id} value={a.id}>{a.name} ({cur}{a.balance.toLocaleString()})</option>
+                ))}
+              </select>
+            </label>
+            {recordPayMsg && <p className="mt-2 text-xs font-semibold text-rose-400" role="alert">{recordPayMsg}</p>}
+            <div className="mt-3 flex gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const res = recordFixedObligationPayment(bill.id, { accountId: recordPayWalletId || undefined, affectsWallet: !!recordPayWalletId });
+                  if (!res.ok) setRecordPayMsg(res.message);
+                  else setRecordPayBillId(null);
+                }}
+                className="mp-brand-bg flex-1 rounded-xl py-2.5 text-xs font-bold"
+                style={{ color: 'var(--brand-ink)' }}
+              >
+                Record payment ({cur}{bill.amount.toLocaleString()})
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  toggleFixedObligationPaid(bill.id);
+                  setRecordPayBillId(null);
+                }}
+                className="rounded-xl border border-zinc-800 px-4 py-2.5 text-xs font-semibold"
+              >
+                Reminder only
+              </button>
+              <button type="button" onClick={() => setRecordPayBillId(null)} className="rounded-xl px-3 py-2.5 text-xs font-semibold mp-text-3">
+                Cancel
+              </button>
+            </div>
+          </div>
+        );
+      })()}
+
+      <ConfirmDialog
+        open={confirmDeleteBillId !== null}
+        title="Delete this bill?"
+        message="The recurring bill will be removed. Past payments already recorded stay in History."
+        confirmLabel="Delete bill"
+        onConfirm={() => {
+          if (confirmDeleteBillId) deleteFixedObligation(confirmDeleteBillId);
+          setConfirmDeleteBillId(null);
+        }}
+        onCancel={() => setConfirmDeleteBillId(null)}
+      />
+      <ConfirmDialog
+        open={confirmToggleBillId !== null}
+        title="Mark paid?"
+        message="This only toggles the reminder. Use the payment panel to record the payment and wallet move."
+        confirmLabel="Toggle only"
+        destructive={false}
+        onConfirm={() => {
+          if (confirmToggleBillId) toggleFixedObligationPaid(confirmToggleBillId);
+          setConfirmToggleBillId(null);
+        }}
+        onCancel={() => setConfirmToggleBillId(null)}
+      />
     </div>
   );
 };

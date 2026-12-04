@@ -63,7 +63,7 @@ export const Navbar: React.FC = () => {
               <span className={`font-extrabold text-base sm:text-lg tracking-tight font-sans truncate ${isDark ? 'text-white' : 'text-zinc-900'}`}>
                 My Paisa
               </span>
-              <span className="hidden xs:inline-block rounded-full bg-emerald-500/10 px-1.5 py-0.5 text-[9px] font-mono font-bold text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">
+              <span className="min-[420px]:inline-block hidden rounded-full bg-emerald-500/10 px-1.5 py-0.5 text-[9px] font-mono font-bold text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">
                 v{APP_VERSION}
               </span>
             </div>
@@ -152,7 +152,7 @@ export const Navbar: React.FC = () => {
               })
             }
             title="Toggle Light/Dark Theme"
-            className={`hidden xs:flex h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-xl border transition-colors ${
+            className={`flex h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-xl border transition-colors ${
               isDark
                 ? 'border-zinc-800 bg-zinc-900 text-zinc-400 hover:text-zinc-200'
                 : 'border-zinc-200 bg-zinc-100 text-zinc-600 hover:text-zinc-900'

@@ -44,6 +44,11 @@
  * broken (or script-injected) by a title, note, category or wallet name.
  * When `window.open` is blocked (e.g. the APK WebView), the same HTML
  * is downloaded as a printable file instead of failing silently.
+ *
+ * HIDDEN RECORDS (v4.2): the "Add to history" flag is display-only. A
+ * record hidden from History still appears in this statement/export —
+ * hiding a record must never silently remove it from the user's own
+ * records. Callers that list records for display filter separately.
  */
 
 import { round2 } from './money';

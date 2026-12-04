@@ -76,7 +76,9 @@
   --text-2:       #4A5060;
   --text-3:       #6B7280;
 
-  --brand-ink:    #FFFFFF;
+  /* P1-1 (v4.2): dark ink on the orange brand gradient in BOTH themes —
+     white on #FF751F is ~2.9:1; #1A0A00 clears 4.5:1. */
+  --brand-ink:    #1A0A00;
 }
 
 /* ==========================================================================
@@ -355,6 +357,21 @@ select option { background-color: var(--surface-2); color: var(--text); }
 .theme-light .text-lime-400                                    { color: #4D7C0F !important; }
 .theme-light .text-fuchsia-400                                 { color: #A21CAF !important; }
 
+/* P1-2: translucent whites/blacks go solid in light theme (bottom nav
+   and overlays must not let content bleed through). */
+.theme-light .bg-white\/95, .theme-light .bg-white\/90, .theme-light .bg-white\/80 { background-color: #FFFFFF !important; }
+.theme-light .bg-black\/75, .theme-light .bg-black\/70, .theme-light .bg-black\/85, .theme-light .bg-black\/80 { background-color: rgba(20, 22, 26, 0.92) !important; }
+
+/* P2: zinc-500 is ~3.4:1 on dark surfaces — lift it in dark theme only. */
+html:not(.theme-light) .text-zinc-500 { color: #9CA3AF !important; }
+
+/* P2: indigo→brand remap keeps meaning in light theme too (dark orange
+   text on white, dark orange fills behind white button text). */
+.theme-light .text-indigo-400 { color: #C2410C !important; }
+.theme-light .text-indigo-300, .theme-light .text-indigo-500 { color: #C2410C !important; }
+.theme-light .bg-indigo-600 { background-color: #C2410C !important; }
+.theme-light .bg-indigo-500 { background-color: #EA580C !important; }
+
 /* Tinted chips stay legible on white. */
 .theme-light [class*="/10"], .theme-light [class*="/20"] { --tw-bg-opacity: 1; }
 
@@ -396,6 +413,8 @@ select option { background-color: var(--surface-2); color: var(--text); }
 
 .mp-brand-bg { background: linear-gradient(135deg, var(--brand-light), var(--brand)); }
 .mp-brand-fg { color: var(--brand); }
+/* P1-1: on white surfaces the raw orange is ~2.9:1 — use a dark orange in light theme. */
+.theme-light .mp-brand-fg { color: #C2410C; }
 
 /* Tabular figures stop money columns jittering as digits change. A money
    amount is one unit and must never wrap or get squeezed into a single

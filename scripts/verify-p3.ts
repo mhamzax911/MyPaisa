@@ -37,6 +37,7 @@ import {
   looksLikeServiceKey,
   stripSnapshotSecrets,
   supabaseConfigError,
+  supabaseConfigWarning,
   isSupabaseConfigured,
 } from '../src/lib/supabaseSync';
 import { StorageEngine } from '../src/database/indexed_db';
@@ -216,7 +217,7 @@ async function main(): Promise<void> {
   check('service key config is rejected with warning', svcErr !== null && /service/i.test(svcErr ?? ''));
   check('service key profile is not configured', !isSupabaseConfigured(svcProfile));
   check('http URL rejected', /https/.test(supabaseConfigError(baseProfile({ supabaseUrl: 'http://x.supabase.co', supabaseAnonKey: 'sb_publishable_k' })) ?? ''));
-  check('non-supabase URL rejected', supabaseConfigError(baseProfile({ supabaseUrl: 'https://example.com', supabaseAnonKey: 'sb_publishable_k' })) !== null);
+  check('non-supabase URL is a warning, not an error (v4.2 P2-1)', supabaseConfigError(baseProfile({ supabaseUrl: 'https://example.com', supabaseAnonKey: 'sb_publishable_k' })) === null && supabaseConfigWarning(baseProfile({ supabaseUrl: 'https://example.com', supabaseAnonKey: 'sb_publishable_k' })) !== null);
   check('valid config passes', supabaseConfigError(baseProfile({ supabaseUrl: 'https://abc.supabase.co', supabaseAnonKey: 'sb_publishable_k' })) === null);
 
   console.log('P3 checks: sync conflict decisions');
@@ -280,11 +281,11 @@ async function main(): Promise<void> {
   console.log('P3 checks: dependency pin + v2 fixture export hygiene');
   const pkg = JSON.parse(readRoot('package.json')) as { dependencies?: Record<string, string>; version?: string };
   check('supabase-js pinned to 2.120.0', pkg.dependencies?.['@supabase/supabase-js'] === '2.120.0');
-  check('package version is 4.1.0', pkg.version === '4.1.0');
+  check('package version is 4.2.0', pkg.version === '4.2.0');
 
   const fixture = readFileSync(join(rootDir, 'scripts/fixtures/v2-backup.json'), 'utf8');
   const engine = StorageEngine.getInstance();
-  const imported = engine.importBackupJSON(fixture);
+  const imported = await engine.importBackupJSON(fixture);
   check('v2 fixture still imports', imported.ok);
   const exported = await engine.exportBackupJSON();
   check('v2 fixture export has schemaVersion 3', JSON.parse(exported).schemaVersion === 3);

@@ -1,40 +1,85 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useFinancials } from '../state/FinancialContext';
-import { TransactionCategory } from '../types';
+import { ConfirmDialog } from './ConfirmDialog';
+import { useModalBack } from '../lib/modalStack';
+import { mainNames, subNames } from '../lib/categories';
+import type { Budget } from '../types';
 import { PieChart, Plus, AlertTriangle, CheckCircle, Trash2, ShieldAlert, Pencil } from 'lucide-react';
 
-const CATEGORIES: TransactionCategory[] = [
-  'Food & Dining',
-  'Shopping',
-  'Housing & Rent',
-  'Transportation',
-  'Utilities',
-  'Healthcare',
-  'Entertainment',
-  'Education',
-  'Travel',
-  'Subscriptions',
-  'Loans & Debts',
-  'Other',
-];
-
 export const BudgetsView: React.FC = () => {
-  const { budgets, setBudget, deleteBudget, userProfile } = useFinancials();
+  const { budgets, setBudget, deleteBudget, userProfile, categories, isDark } = useFinancials();
 
-  const [category, setCategory] = useState<TransactionCategory>('Food & Dining');
+  // P1-6: categories come from the real category store ("Main • Sub"),
+  // never a hardcoded legacy list.
+  const categoryOptions = useMemo(() => {
+    const opts: string[] = [];
+    for (const main of mainNames(categories)) {
+      const subs = subNames(categories, main);
+      if (subs.length === 0) opts.push(main);
+      for (const sub of subs) opts.push(`${main} • ${sub}`);
+    }
+    return opts;
+  }, [categories]);
+
+  const [category, setCategory] = useState<string>('Food & Living');
   const [limitAmount, setLimitAmount] = useState('');
   const [alertThreshold, setAlertThreshold] = useState('80');
+  const [period, setPeriod] = useState<Budget['period']>('monthly');
   const [isAdding, setIsAdding] = useState(false);
+  // P1-12: track the category being edited — moving a cap to another
+  // category deletes the OLD cap instead of orphaning it.
+  const [editingBudgetId, setEditingBudgetId] = useState<string | null>(null);
+  const [editingCategory, setEditingCategory] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [formError, setFormError] = useState('');
+
+  useModalBack(isAdding, () => {
+    setIsAdding(false);
+    return true;
+  });
+
+  const openFormFor = (b?: Budget) => {
+    if (b) {
+      setEditingBudgetId(b.id);
+      setEditingCategory(b.category);
+      setCategory(b.category);
+      setLimitAmount(String(b.limitAmount));
+      setAlertThreshold(String(b.alertThresholdPercent));
+      setPeriod(b.period);
+    } else {
+      setEditingBudgetId(null);
+      setEditingCategory(null);
+      setCategory(categoryOptions[0] ?? 'Food & Living');
+      setLimitAmount('');
+      setAlertThreshold('80');
+      setPeriod('monthly');
+    }
+    setFormError('');
+    setIsAdding(true);
+  };
 
   const handleSaveBudget = (e: React.FormEvent) => {
     e.preventDefault();
     const limit = parseFloat(limitAmount);
     const threshold = parseInt(alertThreshold, 10);
-    if (!isNaN(limit) && limit > 0) {
-      setBudget(category, limit, threshold || 80);
-      setLimitAmount('');
-      setIsAdding(false);
+    if (isNaN(limit) || limit <= 0) {
+      setFormError('Enter a cap amount greater than zero.');
+      return;
     }
+    if (!category.trim()) {
+      setFormError('Pick a category.');
+      return;
+    }
+    // Moving the cap to a different category: delete the old budget
+    // so no orphan cap is left behind (P1-12).
+    if (editingBudgetId && editingCategory && editingCategory !== category) {
+      deleteBudget(editingBudgetId);
+    }
+    setBudget(category, limit, threshold || 80, period);
+    setLimitAmount('');
+    setIsAdding(false);
+    setEditingBudgetId(null);
+    setEditingCategory(null);
   };
 
   return (
@@ -52,7 +97,7 @@ export const BudgetsView: React.FC = () => {
         </div>
 
         <button
-          onClick={() => setIsAdding(!isAdding)}
+          onClick={() => (isAdding ? setIsAdding(false) : openFormFor())}
           className="flex items-center justify-center gap-2 rounded-2xl bg-emerald-500 px-5 py-3 text-xs font-bold text-black shadow-lg shadow-emerald-500/20 hover:bg-emerald-400 transition-all uppercase tracking-wider"
         >
           <Plus className="h-4 w-4" />
@@ -72,17 +117,30 @@ export const BudgetsView: React.FC = () => {
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div>
-              <label className="text-xs font-medium text-zinc-400 block mb-1">Category</label>
+              <label className="text-xs font-medium text-zinc-400 block mb-1">Category (from your category store)</label>
               <select
                 value={category}
-                onChange={(e) => setCategory(e.target.value as TransactionCategory)}
+                onChange={(e) => setCategory(e.target.value)}
                 className="w-full rounded-xl border border-zinc-800 bg-zinc-900 px-3.5 py-2.5 text-xs text-zinc-100 focus:border-emerald-500 focus:outline-none"
               >
-                {CATEGORIES.map((cat) => (
+                {categoryOptions.map((cat) => (
                   <option key={cat} value={cat}>
                     {cat}
                   </option>
                 ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="text-xs font-medium text-zinc-400 block mb-1">Period</label>
+              <select
+                value={period}
+                onChange={(e) => setPeriod(e.target.value as Budget['period'])}
+                className="w-full rounded-xl border border-zinc-800 bg-zinc-900 px-3.5 py-2.5 text-xs text-zinc-100 focus:border-emerald-500 focus:outline-none"
+              >
+                <option value="weekly">Weekly</option>
+                <option value="monthly">Monthly</option>
+                <option value="yearly">Yearly</option>
               </select>
             </div>
 
@@ -115,6 +173,7 @@ export const BudgetsView: React.FC = () => {
             </div>
           </div>
 
+          {formError && <p className="text-xs font-semibold text-rose-400" role="alert">{formError}</p>}
           <div className="flex justify-end gap-3 mt-2">
             <button
               type="button"
@@ -134,6 +193,13 @@ export const BudgetsView: React.FC = () => {
       )}
 
       {/* Budgets Grid Cards */}
+      {budgets.length === 0 && !isAdding && (
+        <div className="rounded-[2rem] border border-zinc-800 bg-[#131316] p-10 text-center shadow-xl">
+          <PieChart className="mx-auto mb-3 h-9 w-9 text-emerald-400" />
+          <p className="text-sm font-bold text-white">No budgets yet</p>
+          <p className="mt-1 text-xs text-zinc-500">Set a cap for a category to get warnings before you overspend.</p>
+        </div>
+      )}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
         {budgets.map((b) => {
           const percent = Math.min(100, Math.round((b.spentAmount / b.limitAmount) * 100));
@@ -171,21 +237,14 @@ export const BudgetsView: React.FC = () => {
                     )}
 
                     <button
-                      onClick={() => {
-                        setCategory(b.category as TransactionCategory);
-                        setLimitAmount(String(b.limitAmount));
-                        setAlertThreshold(String(b.alertThresholdPercent));
-                        setIsAdding(true);
-                      }}
+                      onClick={() => openFormFor(b)}
                       className="p-1 text-zinc-500 hover:text-indigo-400 rounded-lg hover:bg-zinc-800"
                       aria-label={`Edit budget for ${b.category}`}
                     >
                       <Pencil className="h-4 w-4" />
                     </button>
                     <button
-                      onClick={() => {
-                        if (window.confirm(`Delete the budget for "${b.category}"?`)) deleteBudget(b.id);
-                      }}
+                      onClick={() => setConfirmDeleteId(b.id)}
                       className="p-1 text-zinc-500 hover:text-rose-400 rounded-lg hover:bg-zinc-800"
                       aria-label={`Delete budget for ${b.category}`}
                     >
@@ -194,6 +253,9 @@ export const BudgetsView: React.FC = () => {
                   </div>
                 </div>
 
+                <div className="flex items-baseline justify-between mb-2">
+                  <span className="text-[11px] font-bold uppercase text-zinc-500">{b.period}</span>
+                </div>
                 <div className="flex items-baseline justify-between mb-2">
                   <span className="text-3xl font-medium tracking-tight text-white">
                     {userProfile.currencySymbol}
@@ -231,6 +293,17 @@ export const BudgetsView: React.FC = () => {
           );
         })}
       </div>
+      <ConfirmDialog
+        open={confirmDeleteId !== null}
+        title="Delete this budget?"
+        message="The spending cap will be removed. Your transactions are not affected."
+        confirmLabel="Delete budget"
+        onConfirm={() => {
+          if (confirmDeleteId) deleteBudget(confirmDeleteId);
+          setConfirmDeleteId(null);
+        }}
+        onCancel={() => setConfirmDeleteId(null)}
+      />
     </div>
   );
 };

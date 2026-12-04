@@ -48,11 +48,14 @@ import {
 } from '../types';
 import { seedCategories } from '../lib/categories';
 import { defaultPaymentMethods, migrateBorrowLendItems, normalizePaymentMethods } from '../lib/money';
+import { mergeDuplicatePersons, repointPersonIds } from '../lib/persons';
+import { normalizeGroups } from '../lib/groups';
 import {
   stripSecretsFromAccount,
   stripSecretsFromProfile,
   validateBackupObject,
   restoreSummary,
+  type StoreCount,
 } from '../lib/backupValidation';
 
 const DB_NAME = 'MyPaisaDB';
@@ -384,9 +387,14 @@ export function resetStaleFixedBills(
 ): FixedObligation[] {
   const currentKey = `${now.getFullYear()}-${now.getMonth()}`;
   return obligations.map((o) => {
-    if (!o.isPaid || !o.lastPaidDate) return o;
+    if (!o.isPaid) return o;
+    // v4.2 (P1-16): a bill marked paid with NO lastPaidDate (or an
+    // unparseable one) cannot be proven paid this month — it used to
+    // stay "paid" forever. Reset it to unpaid so the reminder reappears;
+    // the user re-marks it (and can record the payment) in the UI.
+    if (!o.lastPaidDate) return { ...o, isPaid: false };
     const paid = new Date(o.lastPaidDate);
-    if (Number.isNaN(paid.getTime())) return o;
+    if (Number.isNaN(paid.getTime())) return { ...o, isPaid: false };
     const paidKey = `${paid.getFullYear()}-${paid.getMonth()}`;
     if (paidKey === currentKey) return o;
     // Earlier month (a later-month date can only come from a clock change;
@@ -420,25 +428,39 @@ export function ensureCategories(categories: CategoryDefinition[] | null): Categ
  * Persons are migrated from legacy BorrowLendItems only when the person
  * store is empty and legacy items exist. Never retro-applies balances.
  */
+/**
+ * Persons are migrated from legacy BorrowLendItems only when the person
+ * store is empty and legacy items exist. Never retro-applies balances.
+ * v4.2: duplicate names in the stored registry are MERGED (one record
+ * per normalised name, all entries kept) so the registry is globally
+ * unique even for files written before the registry existed.
+ */
 export function ensurePersons(
   persons: BorrowLendPerson[] | null,
   borrowLend: BorrowLendItem[]
 ): BorrowLendPerson[] {
-  if (Array.isArray(persons) && persons.length > 0) return persons;
+  if (Array.isArray(persons) && persons.length > 0) {
+    return mergeDuplicatePersons(persons).persons;
+  }
   if (borrowLend.length > 0) return migrateBorrowLendItems(borrowLend);
   return [];
 }
 
-/** Legacy transactions gain explicit wallet flags without changing behaviour. */
+/** Legacy transactions gain explicit wallet flags without changing behaviour. v4.2: receiptImages[0] is mapped to receiptImage (the shape v3.3 wrote) so the receipt shows whichever shape a file used. */
 export function normalizeTransactions(transactions: Transaction[]): Transaction[] {
   return transactions.map((t) => {
-    if (t.walletDeltaApplied !== undefined) return t;
+    const receiptImage =
+      t.receiptImage ?? (Array.isArray(t.receiptImages) && t.receiptImages.length > 0 ? t.receiptImages[0] : undefined);
+    if (t.walletDeltaApplied !== undefined) {
+      return receiptImage !== t.receiptImage ? { ...t, receiptImage } : t;
+    }
     const applied =
       !t.isPending && !!t.accountId && (t.type === 'income' || t.type === 'expense');
     return {
       ...t,
       walletDeltaApplied: applied,
       excludeFromTotals: t.excludeFromTotals ?? t.type === 'transfer',
+      receiptImage,
     };
   });
 }
@@ -769,10 +791,23 @@ export class StorageEngine {
       const normCategories = ensureCategories(categories);
       const legacyItems = this.asArray(borrowLend);
       const normPersons = ensurePersons(borrowLendPersons, legacyItems);
-      const normGroups = this.asArray(borrowLendGroups);
+      // v4.2: heal malformed groups on every load (D12) and re-point
+      // group/transaction ids after a registry merge, so a merged
+      // duplicate never leaves a group pointing at a dropped id.
+      const { persons: mergedPersons, repoint } = mergeDuplicatePersons(normPersons);
+      const normGroupsRaw = normalizeGroups(this.asArray(borrowLendGroups));
+      const repointedLoad = repointPersonIds(normGroupsRaw, normTransactions, repoint);
+      const normGroups = repointedLoad.groups;
       // Heal the stored copies once, so later loads see the migrated shape.
-      if (JSON.stringify(normTransactions) !== JSON.stringify(this.asArray(transactions))) {
-        this.saveTransactions(normTransactions);
+      const healedTransactions = repointedLoad.transactions;
+      if (JSON.stringify(healedTransactions) !== JSON.stringify(this.asArray(transactions))) {
+        this.saveTransactions(healedTransactions);
+      }
+      if (JSON.stringify(mergedPersons) !== JSON.stringify(this.asArray(borrowLendPersons))) {
+        this.saveBorrowLendPersons(mergedPersons);
+      }
+      if (JSON.stringify(normGroups) !== JSON.stringify(this.asArray(borrowLendGroups))) {
+        this.saveBorrowLendGroups(normGroups);
       }
       if (JSON.stringify(normAccounts) !== JSON.stringify(this.asArray(financialAccounts))) {
         this.saveFinancialAccounts(normAccounts);
@@ -783,7 +818,7 @@ export class StorageEngine {
       }
 
       return {
-        transactions: normTransactions,
+        transactions: healedTransactions,
         budgets: this.asArray(budgets),
         goals: this.asArray(goals),
         borrowLend: legacyItems,
@@ -795,7 +830,7 @@ export class StorageEngine {
         trackedItems: this.asArray(trackedItems),
         financialAccounts: normAccounts,
         categories: normCategories,
-        borrowLendPersons: normPersons,
+        borrowLendPersons: mergedPersons,
         borrowLendGroups: normGroups,
         userProfile: { ...DEFAULT_PROFILE, ...(userProfile ?? {}) },
       };
@@ -908,22 +943,22 @@ export class StorageEngine {
    * user can set a new one afterwards — a PIN is never restored from
    * a file.
    */
-  public importBackupJSON(
+  public async importBackupJSON(
     jsonStr: string,
     opts: { preserveLocalSecrets?: boolean } = {}
-  ): { ok: boolean; message: string; restored: number } {
+  ): Promise<{ ok: boolean; message: string; restored: number; counts?: StoreCount[] }> {
     const preserveLocalSecrets = opts.preserveLocalSecrets !== false;
 
     let parsed: unknown;
     try {
       parsed = JSON.parse(jsonStr);
     } catch {
-      return { ok: false, message: 'That file is not valid JSON. No data was changed.', restored: 0 };
+      return { ok: false, message: 'That file is not valid JSON. No data was changed.', restored: 0, counts: [] };
     }
 
     const validation = validateBackupObject(parsed);
     if (!validation.ok) {
-      return { ok: false, message: validation.message, restored: 0 };
+      return { ok: false, message: validation.message, restored: 0, counts: validation.counts };
     }
 
     const { data, skipped, restored } = validation;
@@ -955,6 +990,10 @@ export class StorageEngine {
             'supabaseUrl',
             'supabaseAnonKey',
             'supabaseEmail',
+            // v4.2: the Drive OAuth Client ID is per-device runtime config,
+            // stripped from the file — keep the device's own value.
+            'googleClientId',
+            'googleEmail',
           ] as const;
           for (const k of LOCAL_ONLY_KEYS) {
             const v = current[k];
@@ -1008,8 +1047,15 @@ export class StorageEngine {
       ? { ...DEFAULT_PROFILE, ...(this.currentProfileSync() ?? {}) }
       : { ...DEFAULT_PROFILE };
     if (restored > 0 || data.userProfile) restoredProfile.hasCompletedAccountSetup = true;
+    // v4.2: the registry is merged on import (duplicate names → one
+    // record, all entries kept) and groups/transactions are re-pointed
+    // at the surviving ids; malformed groups are healed, never dropped.
+    const mergedPersons = ensurePersons(data.borrowLendPersons, data.borrowLend);
+    const { persons: merged, repoint } = mergeDuplicatePersons(mergedPersons);
+    const healedGroups = normalizeGroups(data.borrowLendGroups);
+    const repointed = repointPersonIds(healedGroups, data.transactions, repoint);
     const toSave = {
-      transactions: normalizeTransactions(data.transactions),
+      transactions: normalizeTransactions(repointed.transactions),
       budgets: data.budgets,
       goals: data.goals,
       borrowLend: data.borrowLend,
@@ -1019,13 +1065,16 @@ export class StorageEngine {
       trackedItems: data.trackedItems,
       financialAccounts: normalizeAccounts(data.financialAccounts),
       categories: data.categories.length > 0 ? data.categories : seedCategories(),
-      borrowLendPersons: ensurePersons(data.borrowLendPersons, data.borrowLend),
-      borrowLendGroups: data.borrowLendGroups,
+      borrowLendPersons: merged,
+      borrowLendGroups: repointed.groups,
       userProfile: restoredProfile,
     };
     this.saveAll(toSave);
     this.writeMeta(true);
-    return { ok: true, message: restoreSummary(restored, skipped), restored };
+    // P0-2(v): flush BEFORE any caller re-reads, so a restore can
+    // never be followed by a read of the pre-restore data.
+    await this.flush();
+    return { ok: true, message: restoreSummary(restored, skipped), restored, counts: validation.counts };
   }
 
   /** Synchronous read of the currently stored profile (memory/LS mirror). */

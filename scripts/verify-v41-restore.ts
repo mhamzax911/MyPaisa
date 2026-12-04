@@ -127,12 +127,21 @@ async function main(): Promise<void> {
       `got ${String(wrongPassword?.needsPassword)}`
     );
 
-    // 5. Tampered envelope fails authentication (reported as a password error, never partial data).
+    // 5. Tampered UNPROTECTED envelope fails authentication (v4.2 P0-2(ii):
+    //    reported as a damaged/incomplete file, NOT a password error —
+    //    BackupPasswordError is only for protected envelopes).
     const parsed = JSON.parse(enveloped) as { data: string };
     const tamperedData = `${parsed.data.slice(0, -4)}AAAA`;
     const tampered = JSON.stringify({ ...parsed, data: tamperedData });
     const tamperErr = await throwsPasswordError(decodeBackup(tampered));
-    check('tampered envelope throws BackupPasswordError', tamperErr !== null);
+    let tamperMsg = '';
+    try {
+      await decodeBackup(tampered);
+    } catch (e) {
+      tamperMsg = e instanceof Error ? e.message : String(e);
+    }
+    check('tampered unprotected envelope is NOT a password error', tamperErr === null);
+    check('tampered unprotected envelope reports damaged/incomplete file', /damaged|incomplete/i.test(tamperMsg), tamperMsg);
 
     // 6. Non-backup garbage passes through decode and fails validation cleanly.
     const garbage = 'not a backup at all {{{';

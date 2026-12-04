@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDownLeft,
   ArrowUpRight,
@@ -16,8 +16,25 @@ import {
 } from 'lucide-react';
 import { useFinancials } from '../state/FinancialContext';
 import { BorrowLendPerson, BorrowLendPersonEntry } from '../types';
-import { equalSplit, greedySettlement, groupMemberBalances, isSettled, personNet, round2 } from '../lib/money';
-import { shareText } from '../lib/share';
+import {
+  equalSplit,
+  formatAmountInput,
+  groupMemberBalances,
+  isSettled,
+  normalizePersonName,
+  optimalSettlement,
+  paidResidualWarning,
+  parseAmountInput,
+  personNet,
+  refreshEqualSplits,
+  round2,
+  syncExpenseSplits,
+} from '../lib/money';
+import { dailyAggregates } from '../lib/groups';
+import { personExportCsv, personExportJson, personStatementText, type PersonAggregate } from '../lib/persons';
+import { sanitizeFilename, shareText, downloadTextFile } from '../lib/share';
+import { PersonPicker } from './PersonPicker';
+import { ConfirmDialog } from './ConfirmDialog';
 import { isIncludedInHistory } from '../lib/history';
 import { useModalBack } from '../lib/modalStack';
 
@@ -48,6 +65,7 @@ function WalletPicker({
   cur,
   includeInHistory,
   setIncludeInHistory,
+  walletLabel,
 }: {
   accounts: { id: string; name: string; balance: number }[];
   affectsWallet: boolean;
@@ -57,6 +75,8 @@ function WalletPicker({
   cur: string;
   includeInHistory?: boolean;
   setIncludeInHistory?: (v: boolean) => void;
+  /** Group expenses: the label must say plainly that the FULL total is deducted (Decisions). */
+  walletLabel?: string;
 }) {
   const wallet = accounts.find((a) => a.id === walletId);
   return (
@@ -69,7 +89,7 @@ function WalletPicker({
       )}
       <label className="flex items-center gap-2 text-xs font-semibold mp-text-2">
         <input type="checkbox" checked={affectsWallet} onChange={(e) => setAffectsWallet(e.target.checked)} className="h-4 w-4 rounded" />
-        Affect a wallet (move money in/out of a wallet)
+        {walletLabel ?? 'Affect a wallet (move money in/out of a wallet)'}
       </label>
       {affectsWallet && (
         <select value={walletId} onChange={(e) => setWalletId(e.target.value)} className={FIELD}>
@@ -91,6 +111,153 @@ function WalletPicker({
   );
 }
 
+/**
+ * "All records" for one person across ALL modules (v4.2 person
+ * detail): borrow/lend entries, personal transactions, group
+ * records, and settlements — with totals, a module filter, per-person
+ * export (text / JSON / CSV, secrets stripped), and the AI "track
+ * anyone" summary (real local numbers; live only with a configured
+ * provider, otherwise the plain summary — never invented data).
+ */
+function PersonAllRecords({
+  personId,
+  personAggregateFor,
+  personNameOf,
+  cur,
+  isDark,
+  aiSummary,
+  aiSource,
+  aiBusy,
+  onAiSummary,
+}: {
+  personId: string;
+  personAggregateFor: (id: string) => PersonAggregate | null;
+  personNameOf: (id: string) => string;
+  cur: string;
+  isDark: boolean;
+  aiSummary: string | null;
+  aiSource: 'live' | 'offline' | null;
+  aiBusy: boolean;
+  onAiSummary: () => void;
+}) {
+  const [moduleFilter, setModuleFilter] = useState<'all' | 'entries' | 'transactions' | 'groups' | 'settlements'>('all');
+  const [exportMsg, setExportMsg] = useState('');
+  const agg = personAggregateFor(personId);
+  if (!agg) return null;
+  const show = (m: typeof moduleFilter) => moduleFilter === 'all' || moduleFilter === m;
+
+  const doExport = async (kind: 'text' | 'json' | 'csv') => {
+    const base = sanitizeFilename(`mypaisa-${agg.person.name}`);
+    if (kind === 'text') {
+      const res = await shareText(`Statement — ${agg.person.name}`, personStatementText(agg, cur, personNameOf), `${base}.txt`);
+      setExportMsg(res.message);
+    } else if (kind === 'json') {
+      const ok = downloadTextFile(JSON.stringify(personExportJson(agg), null, 2), `${base}.json`);
+      setExportMsg(ok ? 'JSON statement downloaded.' : 'Download failed on this device.');
+    } else {
+      const ok = downloadTextFile(personExportCsv(agg, personNameOf), `${base}.csv`);
+      setExportMsg(ok ? 'CSV statement downloaded.' : 'Download failed on this device.');
+    }
+  };
+
+  return (
+    <div className="mp-card p-5">
+      <div className="mb-3 flex items-center justify-between gap-2">
+        <h3 className="text-sm font-bold">All records — every module</h3>
+        <button
+          type="button"
+          onClick={onAiSummary}
+          disabled={aiBusy}
+          className="rounded-xl bg-orange-600 px-3 py-2 text-[11px] font-bold text-white disabled:opacity-50"
+        >
+          {aiBusy ? 'Thinking…' : 'AI: track this person'}
+        </button>
+      </div>
+      {aiSummary && (
+        <div className={`mb-3 rounded-xl border p-3 text-xs leading-relaxed ${isDark ? 'border-zinc-800 bg-zinc-900/60' : 'border-zinc-200 bg-zinc-50'}`}>
+          <p className="mb-1 font-bold">{aiSource === 'live' ? 'AI summary (live provider)' : 'Record summary (no AI provider configured)'}</p>
+          <p className="whitespace-pre-line">{aiSummary}</p>
+        </div>
+      )}
+      <div className="mb-3 flex flex-wrap gap-1.5" role="group" aria-label="Filter records by module">
+        {(
+          [
+            ['all', `All (${agg.totalRecordCount})`],
+            ['entries', `Borrow/lend (${agg.entries.length})`],
+            ['transactions', `Transactions (${agg.transactions.length})`],
+            ['groups', `Groups (${agg.groupRecords.length})`],
+            ['settlements', `Settlements (${agg.settlements.length})`],
+          ] as const
+        ).map(([key, label]) => (
+          <button
+            key={key}
+            type="button"
+            onClick={() => setModuleFilter(key)}
+            className={`rounded-full px-3 py-1.5 text-[11px] font-bold ${moduleFilter === key ? 'mp-brand-bg' : 'border border-zinc-800 mp-text-3'}`}
+            style={moduleFilter === key ? { color: 'var(--brand-ink)' } : undefined}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      <p className="mb-3 text-xs mp-text-3">
+        Net {cur}
+        {Math.abs(agg.net).toLocaleString()} · Group share {cur}
+        {agg.groupTotals.share.toLocaleString()} / paid {cur}
+        {agg.groupTotals.paid.toLocaleString()} · Settlements paid {cur}
+        {agg.settlementTotals.paidOut.toLocaleString()} / received {cur}
+        {agg.settlementTotals.received.toLocaleString()}
+      </p>
+      <div className="flex flex-col gap-2 text-xs">
+        {show('entries') &&
+          agg.entries.map((e) => (
+            <p key={e.id} className="mp-text-2">
+              {fmtDate(e.date)} · Borrow/lend · {e.kind} {cur}
+              {e.amount.toLocaleString()}
+              {e.notes ? ` — ${e.notes}` : ''}
+            </p>
+          ))}
+        {show('transactions') &&
+          agg.transactions.map((t) => (
+            <p key={t.id} className="mp-text-2">
+              {fmtDate(t.date)} · {t.type} · {t.title} {cur}
+              {t.amount.toLocaleString()}
+            </p>
+          ))}
+        {show('groups') &&
+          agg.groupRecords.map((r) => (
+            <p key={r.expense.id} className="mp-text-2">
+              {fmtDate(r.expense.date)} · Group {r.group.name} · {r.expense.description} — share {cur}
+              {r.share.toLocaleString()}, paid {cur}
+              {r.paid.toLocaleString()}
+              {r.isPayer ? ' (payer)' : ''}
+            </p>
+          ))}
+        {show('settlements') &&
+          agg.settlements.map((st, i) => (
+            <p key={i} className="mp-text-2">
+              {fmtDate(st.date)} · Settlement · {personNameOf(st.fromPersonId)} paid {personNameOf(st.toPersonId)} {cur}
+              {st.amount.toLocaleString()} ({st.group.name})
+            </p>
+          ))}
+        {agg.totalRecordCount === 0 && <p className="mp-text-3">No records for this person yet.</p>}
+      </div>
+      <div className="mt-3 flex flex-wrap gap-2">
+        <button type="button" onClick={() => void doExport('text')} className="rounded-xl border border-zinc-800 px-3 py-2 text-[11px] font-bold">
+          Share statement (text)
+        </button>
+        <button type="button" onClick={() => void doExport('json')} className="rounded-xl border border-zinc-800 px-3 py-2 text-[11px] font-bold">
+          Download JSON
+        </button>
+        <button type="button" onClick={() => void doExport('csv')} className="rounded-xl border border-zinc-800 px-3 py-2 text-[11px] font-bold">
+          Download CSV
+        </button>
+      </div>
+      {exportMsg && <p className="mt-2 text-xs font-semibold text-emerald-400">{exportMsg}</p>}
+    </div>
+  );
+}
+
 export const BorrowLendView: React.FC = () => {
   const {
     borrowLendPersons,
@@ -102,7 +269,6 @@ export const BorrowLendView: React.FC = () => {
     addPersonEntry,
     updatePersonEntry,
     deletePersonEntry,
-    deleteBorrowLendPerson,
     updateBorrowLendPerson,
     createGroup,
     renameGroup,
@@ -112,6 +278,17 @@ export const BorrowLendView: React.FC = () => {
     addGroupExpense,
     updateGroupExpense,
     deleteGroupExpense,
+    groupBalancesFor,
+    groupSettlementsFor,
+    recordGroupSettlement,
+    deleteGroupSettlement,
+    deleteBorrowLendPerson: deletePersonWithGroups,
+    ensurePerson,
+    personAggregateFor,
+    requestPersonAiSummary,
+    requestedPersonId,
+    clearRequestedPerson,
+    isDark,
     userProfile,
   } = useFinancials();
 
@@ -133,6 +310,7 @@ export const BorrowLendView: React.FC = () => {
   const [entryIncludeInHistory, setEntryIncludeInHistory] = useState(true);
 
   const [personName, setPersonName] = useState('');
+  const [newPersonId, setNewPersonId] = useState<string | null>(null);
   const [newKind, setNewKind] = useState<'lent' | 'borrowed'>('lent');
   const [totalAmount, setTotalAmount] = useState('');
   const [phone, setPhone] = useState('');
@@ -148,24 +326,41 @@ export const BorrowLendView: React.FC = () => {
   const [editWalletId, setEditWalletId] = useState('');
   const [selectedEntries, setSelectedEntries] = useState<Set<string>>(new Set());
   const [shareMsg, setShareMsg] = useState('');
+  const [personAiSummary, setPersonAiSummary] = useState<string | null>(null);
+  const [personAiSource, setPersonAiSource] = useState<'live' | 'offline' | null>(null);
+  const [personAiBusy, setPersonAiBusy] = useState(false);
+  const [confirmDeletePerson, setConfirmDeletePerson] = useState(false);
+  const [confirmDeleteEntryId, setConfirmDeleteEntryId] = useState<string | null>(null);
+  const [deletePersonResult, setDeletePersonResult] = useState('');
   const [editingPerson, setEditingPerson] = useState(false);
   const [editPersonName, setEditPersonName] = useState('');
   const [editPersonPhone, setEditPersonPhone] = useState('');
   const [editPersonNotes, setEditPersonNotes] = useState('');
+
+  // Cross-view entry: TransactionsView's person-filter row can open
+  // this person's detail directly (context requestedPersonId).
+  useEffect(() => {
+    if (!requestedPersonId) return;
+    setTab('individual');
+    setOpenPersonId(requestedPersonId);
+    clearRequestedPerson();
+  }, [requestedPersonId, clearRequestedPerson]);
 
   const activePerson = useMemo(
     () => borrowLendPersons.find((p) => p.id === openPersonId) ?? null,
     [borrowLendPersons, openPersonId]
   );
 
-  const sortedPersons = useMemo(
-    () =>
-      [...borrowLendPersons].sort((a, b) => {
-        const d = Math.abs(personNet(b.entries)) - Math.abs(personNet(a.entries));
-        return d !== 0 ? d : a.name.localeCompare(b.name);
-      }),
-    [borrowLendPersons]
-  );
+  // Efficiency: compute each person's net ONCE, then sort by the cached
+  // values — the previous comparator recomputed the entry reduce on every
+  // comparison (O(n log n) reduces).
+  const sortedPersons = useMemo(() => {
+    const nets = new Map(borrowLendPersons.map((p) => [p.id, personNet(p.entries)]));
+    return [...borrowLendPersons].sort((a, b) => {
+      const d = Math.abs(nets.get(b.id) ?? 0) - Math.abs(nets.get(a.id) ?? 0);
+      return d !== 0 ? d : a.name.localeCompare(b.name);
+    });
+  }, [borrowLendPersons]);
 
   // Person-detail totals are computed over ALL entries (history flag
   // never changes totals); only the rendered timeline is filtered.
@@ -224,16 +419,17 @@ export const BorrowLendView: React.FC = () => {
   const submitNewRecord = (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
-    const amount = parseFloat(totalAmount);
-    if (!personName.trim()) {
-      setError("Enter the person's name.");
+    const amount = parseAmountInput(totalAmount);
+    if (!personName.trim() && !newPersonId) {
+      setError("Pick a person (or add a new one).");
       return;
     }
-    if (Number.isNaN(amount) || amount <= 0) {
+    if (amount === null || amount <= 0) {
       setError('Enter an amount greater than zero.');
       return;
     }
     const res = addPersonEntry({
+      personId: newPersonId ?? undefined,
       personName: personName.trim(),
       kind: newKind,
       amount,
@@ -249,6 +445,7 @@ export const BorrowLendView: React.FC = () => {
       return;
     }
     setPersonName('');
+    setNewPersonId(null);
     setTotalAmount('');
     setPhone('');
     setNotes('');
@@ -301,7 +498,6 @@ export const BorrowLendView: React.FC = () => {
   const [groupMembers, setGroupMembers] = useState('');
   const [groupError, setGroupError] = useState('');
   const [groupInfo, setGroupInfo] = useState('');
-  const [newMemberName, setNewMemberName] = useState('');
   const [renameName, setRenameName] = useState('');
   const [isRenaming, setIsRenaming] = useState(false);
 
@@ -315,6 +511,19 @@ export const BorrowLendView: React.FC = () => {
   const [expAffectsWallet, setExpAffectsWallet] = useState(true);
   const [expWalletId, setExpWalletId] = useState('');
   const [expIncludeInHistory, setExpIncludeInHistory] = useState(true);
+  const [expNotes, setExpNotes] = useState('');
+  const [expMsgTone, setExpMsgTone] = useState<'error' | 'success'>('error');
+  // Raw-string drafts for the per-person amount fields (P0-0 d): the
+  // user types freely ("12.50", ".5", "5.") and the single parser
+  // (parseAmountInput) runs on blur/submit — keystrokes never vanish.
+  const [expAmountDrafts, setExpAmountDrafts] = useState<Record<string, string>>({});
+  const [expPaidDrafts, setExpPaidDrafts] = useState<Record<string, string>>({});
+  // Members whose Share was typed by hand: equal-split refreshes skip
+  // them and distribute the remainder among the rest (P0-0 c).
+  const manuallyEditedRef = useRef<Set<string>>(new Set());
+  // Members whose Paid was typed by hand: payer-paid-in-full stops
+  // overwriting them once the user has taken control (D1).
+  const paidEditedRef = useRef<Set<string>>(new Set());
   const [editingExpenseId, setEditingExpenseId] = useState<string | null>(null);
   const [selectedExpenses, setSelectedExpenses] = useState<Set<string>>(new Set());
   const [expMsg, setExpMsg] = useState('');
@@ -332,32 +541,36 @@ export const BorrowLendView: React.FC = () => {
     return p ? p.name : 'Removed member';
   };
 
-  // v4.1 group summary — memoised over the active group only. Totals,
-  // paid/share/balances and settlement are computed over VISIBLE
-  // expenses for display, but the underlying group totals never change
-  // when a record is hidden: hiding is display-only (see history.ts).
-  // The member filter below filters the expense LIST only, never this
-  // summary or the settlement.
+  // v4.2 group summary — memoised over the active group only. Totals,
+  // paid/share/balances and settlement use ALL expenses (hidden-record
+  // contract, D3): hiding a record hides it from the LIST only, never
+  // from a total. The member filter below filters the expense LIST
+  // only, never this summary or the settlement.
   const groupSummary = useMemo(() => {
     if (!activeGroup) return null;
-    const visibleExpenses = activeGroup.expenses.filter((x) => isIncludedInHistory(x));
-    const allSplits = visibleExpenses.flatMap((x) => x.splits);
-    const balances = groupMemberBalances(allSplits);
+    const allExpenses = activeGroup.expenses;
+    const visibleExpenses = allExpenses.filter((x) => isIncludedInHistory(x));
+    const allSplits = allExpenses.flatMap((x) => x.splits);
+    const balances = groupBalancesFor(activeGroup);
     const memberIds = new Set<string>([...activeGroup.memberIds, ...balances.map((b) => b.personId)]);
     const perPerson = [...memberIds].map((id) => {
       const paid = round2(allSplits.filter((s) => s.personId === id).reduce((s, x) => s + x.paid, 0));
       const share = round2(allSplits.filter((s) => s.personId === id).reduce((s, x) => s + x.amount, 0));
       return { id, name: personNameOf(id), paid, share, balance: round2(share - paid) };
     });
-    const groupTotal = round2(visibleExpenses.reduce((s, x) => s + x.totalAmount, 0));
+    const groupTotal = round2(allExpenses.reduce((s, x) => s + x.totalAmount, 0));
+    // D14: the equal-share reference divides by PARTICIPATING members
+    // (members appearing in any split), not the current member count.
+    const participating = new Set(allSplits.map((sp) => sp.personId)).size;
     return {
+      allExpenses,
       visibleExpenses,
-      hiddenCount: activeGroup.expenses.length - visibleExpenses.length,
+      hiddenCount: allExpenses.length - visibleExpenses.length,
       groupTotal,
-      equalShare: activeGroup.memberIds.length > 0 ? round2(groupTotal / activeGroup.memberIds.length) : 0,
+      equalShare: participating > 0 ? round2(groupTotal / participating) : 0,
       perPerson,
       balances,
-      settlements: greedySettlement(balances),
+      settlements: groupSettlementsFor(activeGroup),
     };
     // personNameOf reads borrowLendPersons; include it via the persons dep.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -373,83 +586,179 @@ export const BorrowLendView: React.FC = () => {
     });
   }, [activeGroup, groupSummary, groupMemberFilter]);
 
-  // Daily records: per-day totals (date, per-person amounts) in date
-  // order, with a running total. Only mode:'daily' expenses count.
+  // Daily records (D17): per-day totals from ALL daily expenses, with
+  // per-person share AND paid shown, plus a running total.
   const dailyTotals = useMemo(() => {
-    if (!groupSummary) return [];
-    const byDay = new Map<string, { date: string; total: number; perPerson: Map<string, number>; count: number }>();
-    const sorted = [...groupSummary.visibleExpenses]
-      .filter((x) => x.mode === 'daily')
-      .sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
-    for (const x of sorted) {
-      const key = new Date(x.date).toISOString().split('T')[0];
-      let day = byDay.get(key);
-      if (!day) {
-        day = { date: key, total: 0, perPerson: new Map(), count: 0 };
-        byDay.set(key, day);
-      }
-      day.total = round2(day.total + x.totalAmount);
-      day.count += 1;
-      for (const s of x.splits) {
-        day.perPerson.set(s.personId, round2((day.perPerson.get(s.personId) ?? 0) + s.amount));
-      }
-    }
-    let running = 0;
-    return [...byDay.values()].map((d) => {
-      running = round2(running + d.total);
-      return { ...d, runningTotal: running, perPerson: [...d.perPerson.entries()].map(([id, amount]) => ({ id, amount })) };
-    });
-  }, [groupSummary]);
+    if (!activeGroup) return [];
+    return dailyAggregates(activeGroup.expenses);
+  }, [activeGroup]);
 
   // Daily-only settlement, computed on demand (only when the user
   // opens it) from the daily expenses' splits.
   const dailySettlement = useMemo(() => {
     if (!showDailySettlement || !groupSummary) return null;
-    const dailySplits = groupSummary.visibleExpenses.filter((x) => x.mode === 'daily').flatMap((x) => x.splits);
-    return greedySettlement(groupMemberBalances(dailySplits));
+    const dailySplits = groupSummary.allExpenses.filter((x) => x.mode === 'daily').flatMap((x) => x.splits);
+    return optimalSettlement(groupMemberBalances(dailySplits));
   }, [showDailySettlement, groupSummary]);
 
-  const openExpenseForm = (groupId: string) => {
-    const g = borrowLendGroups.find((x) => x.id === groupId);
-    if (!g) return;
-    setExpPayer(g.memberIds[0] ?? '');
-    setExpIncluded(new Set(g.memberIds));
-    setExpSplits(g.memberIds.map((id) => ({ personId: id, amount: 0, paid: 0 })));
-    setExpTotal('');
-    setExpDesc('');
-    setExpMode('equal');
-    setExpAffectsWallet(true);
-    setExpIncludeInHistory(true);
-    setExpWalletId(accounts[0]?.id ?? '');
-    setExpMsg('');
-    setEditingExpenseId(null);
+  // --- P0-0 expense-form machinery: ONE sync point, ONE reset ---
+  // (a) syncExpenseSplits is the only place split entries are created
+  // or dropped: missing entries are upserted (amount 0 / paid 0),
+  // typed values are never overwritten, duplicates collapse keeping
+  // the first, and ids that are no longer members are dropped.
+  const applySplitSync = (memberIds: string[]) => {
+    setExpSplits((prev) => syncExpenseSplits(memberIds, prev));
   };
 
-  const refreshEqualSplits = (totalStr: string, included: Set<string>) => {
-    const total = parseFloat(totalStr);
-    const ids = [...included];
-    if (!Number.isFinite(total) || total <= 0 || ids.length === 0) {
-      setExpSplits((prev) => prev.map((s) => (included.has(s.personId) ? { ...s, amount: 0 } : s)));
-      return;
+  /** One reset used by open, add-success, edit-success, Cancel and both Back paths (P0-0 e). */
+  const resetExpenseForm = (group?: { memberIds: string[] } | null, membersArg?: string[]) => {
+    const memberIds = membersArg ?? group?.memberIds ?? [];
+    const today = new Date().toISOString().split('T')[0];
+    const payer = memberIds[0] ?? '';
+    setExpDesc('');
+    setExpTotal('');
+    setExpMode('equal');
+    setExpDate(today);
+    setExpPayer(payer);
+    setExpSplits(syncExpenseSplits(memberIds, []));
+    setExpIncluded(new Set(memberIds));
+    setExpAmountDrafts(Object.fromEntries(memberIds.map((id) => [id, ''])));
+    setExpPaidDrafts(Object.fromEntries(memberIds.map((id) => [id, ''])));
+    setExpNotes('');
+    setExpAffectsWallet(false);
+    setExpWalletId(accounts[0]?.id ?? '');
+    setExpIncludeInHistory(true);
+    setEditingExpenseId(null);
+    setExpMsg('');
+    setExpMsgTone('error');
+    manuallyEditedRef.current = new Set();
+    paidEditedRef.current = new Set();
+  };
+
+  const openExpenseForm = (groupId: string, membersArg?: string[]) => {
+    // P0-0(a): the group/members are passed as an argument so a
+    // freshly created group (not yet in state) still opens a working
+    // form — the old stale-closure lookup silently no-op'd.
+    const g = membersArg ? { memberIds: membersArg } : borrowLendGroups.find((x) => x.id === groupId);
+    if (!g) return;
+    resetExpenseForm(g, membersArg);
+  };
+
+  // Value-preserving backstop: if the active group's membership
+  // changes while the form is open (add/remove member, group switch),
+  // splits re-sync without touching typed values (P0-0 a).
+  const activeMemberKey = activeGroup ? activeGroup.memberIds.join(',') : '';
+  useEffect(() => {
+    if (!activeGroup) return;
+    applySplitSync(activeGroup.memberIds);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeGroup?.id, activeMemberKey]);
+
+  /** Upsert one split field from a raw typed string (P0-0 b/d). */
+  const splitField = (personId: string, field: 'amount' | 'paid', raw: string) => {
+    if (field === 'amount') setExpAmountDrafts((prev) => ({ ...prev, [personId]: raw }));
+    else setExpPaidDrafts((prev) => ({ ...prev, [personId]: raw }));
+    const parsed = parseAmountInput(raw);
+    if (parsed === null) return;
+    if (field === 'amount') manuallyEditedRef.current.add(personId);
+    else paidEditedRef.current.add(personId);
+    setExpSplits((prev) => {
+      const synced = syncExpenseSplits([...expIncluded, personId], prev);
+      return synced.map((sp) => (sp.personId === personId ? { ...sp, [field]: parsed } : sp));
+    });
+  };
+
+  /** Blur: reformat the draft from the stored numeric value. */
+  const splitBlur = (personId: string, field: 'amount' | 'paid') => {
+    const split = expSplits.find((sp) => sp.personId === personId);
+    const value = split ? split[field] : 0;
+    const formatted = value > 0 ? formatAmountInput(value) : '';
+    if (field === 'amount') setExpAmountDrafts((prev) => ({ ...prev, [personId]: formatted }));
+    else setExpPaidDrafts((prev) => ({ ...prev, [personId]: formatted }));
+  };
+
+  /** Checkbox toggle: upsert the entry BEFORE setting inclusion (P0-0 b). */
+  const toggleInclude = (personId: string, include: boolean) => {
+    const next = new Set(expIncluded);
+    if (include) {
+      setExpSplits((prev) => syncExpenseSplits([...prev.map((sp) => sp.personId), personId], prev));
+      next.add(personId);
+    } else {
+      next.delete(personId);
     }
-    const splits = equalSplit(total, ids);
-    setExpSplits((prev) =>
-      prev.map((s) => {
-        const found = splits.find((x) => x.personId === s.personId);
-        return found ? { ...s, amount: found.amount } : s;
-      })
-    );
+    setExpIncluded(next);
+    if (expMode === 'equal') applyEqualRefresh(expTotal, next);
+  };
+
+  /** Equal-mode refresh that skips manually edited shares (P0-0 c). */
+  const applyEqualRefresh = (totalStr: string, included: Set<string>) => {
+    const total = parseAmountInput(totalStr);
+    // Invalid/empty total leaves shares untouched (no zeroing branch).
+    if (total === null || total <= 0) return;
+    setExpSplits((prev) => {
+      const synced = syncExpenseSplits([...included], prev);
+      const next = refreshEqualSplits(total, [...included], synced, manuallyEditedRef.current);
+      return next ?? synced;
+    });
+  };
+
+  /** Total field edit: clears the manual-edit set, then refreshes. */
+  const onTotalChange = (raw: string) => {
+    setExpTotal(raw);
+    manuallyEditedRef.current = new Set();
+    if (expMode === 'equal') applyEqualRefresh(raw, expIncluded);
+    // Payer-paid-in-full default (D1): the payer's Paid follows the
+    // total until the user types a Paid value by hand.
+    const total = parseAmountInput(raw);
+    if (total !== null && total > 0 && expMode === 'equal' && expPayer && !paidEditedRef.current.has(expPayer)) {
+      setExpSplits((prev) =>
+        prev.map((sp) => (sp.personId === expPayer ? { ...sp, paid: total } : paidEditedRef.current.has(sp.personId) ? sp : { ...sp, paid: 0 }))
+      );
+      setExpPaidDrafts((prev) => ({ ...prev, [expPayer]: formatAmountInput(total) }));
+    }
+  };
+
+  /** Payer change: the paid-in-full credit moves with the payer (D6). */
+  const onPayerChange = (nextPayer: string) => {
+    const prevPayer = expPayer;
+    const total = expMode === 'equal' ? parseAmountInput(expTotal) : null;
+    setExpPayer(nextPayer);
+    if (total !== null && total > 0 && expMode === 'equal') {
+      setExpSplits((prev) =>
+        prev.map((sp) => {
+          if (sp.personId === nextPayer && !paidEditedRef.current.has(sp.personId)) return { ...sp, paid: total };
+          if (sp.personId === prevPayer && !paidEditedRef.current.has(sp.personId)) return { ...sp, paid: 0 };
+          return sp;
+        })
+      );
+      setExpPaidDrafts((prev) => ({ ...prev, [nextPayer]: formatAmountInput(total) }));
+    }
+  };
+
+  /** Mode switch: preserve amounts, recompute the total, never flip semantics (Decisions). */
+  const onModeChange = (mode: 'equal' | 'daily') => {
+    setExpMode(mode);
+    if (mode === 'daily') {
+      const sum = round2(expSplits.filter((sp) => expIncluded.has(sp.personId)).reduce((acc, sp) => acc + sp.amount, 0));
+      setExpTotal(sum > 0 ? formatAmountInput(sum) : '');
+    }
   };
 
   const submitExpense = (e: React.FormEvent) => {
     e.preventDefault();
     setExpMsg('');
+    setExpMsgTone('error');
     if (!activeGroup) return;
-    const splits = expSplits.filter((s) => expIncluded.has(s.personId));
+    const splits = syncExpenseSplits([...expIncluded], expSplits).filter((sp) => expIncluded.has(sp.personId));
+    const total = expMode === 'daily' ? round2(splits.reduce((acc, x) => acc + x.amount, 0)) : parseAmountInput(expTotal);
+    if (total === null || total <= 0) {
+      setExpMsg("Enter a total amount greater than zero (daily mode: type each person's amount).");
+      return;
+    }
     if (editingExpenseId) {
       const res = updateGroupExpense(activeGroup.id, editingExpenseId, {
         description: expDesc,
-        totalAmount: expMode === 'daily' ? splits.reduce((s, x) => s + x.amount, 0) : parseFloat(expTotal),
+        totalAmount: total,
         payerPersonId: expPayer,
         mode: expMode,
         splits,
@@ -457,19 +766,17 @@ export const BorrowLendView: React.FC = () => {
         affectsWallet: expAffectsWallet,
         walletId: expAffectsWallet ? expWalletId : undefined,
         includeInHistory: expIncludeInHistory,
+        notes: expNotes,
       });
-      setExpMsg(res.message);
-      if (res.ok) {
-        setEditingExpenseId(null);
-        setExpDesc('');
-        setExpTotal('');
-      }
+      setExpMsg(res.warning ? `${res.message} ${res.warning}` : res.message);
+      setExpMsgTone(res.ok ? 'success' : 'error');
+      if (res.ok) resetExpenseForm(activeGroup);
       return;
     }
     const res = addGroupExpense({
       groupId: activeGroup.id,
       description: expDesc,
-      totalAmount: expMode === 'daily' ? splits.reduce((s, x) => s + x.amount, 0) : parseFloat(expTotal),
+      totalAmount: total,
       payerPersonId: expPayer,
       mode: expMode,
       splits,
@@ -477,14 +784,11 @@ export const BorrowLendView: React.FC = () => {
       affectsWallet: expAffectsWallet,
       walletId: expAffectsWallet ? expWalletId : undefined,
       includeInHistory: expIncludeInHistory,
+      notes: expNotes,
     });
-    setExpMsg(res.message);
-    if (res.ok) {
-      setExpDesc('');
-      setExpTotal('');
-      setExpAffectsWallet(true);
-      setExpIncludeInHistory(true);
-    }
+    setExpMsg(res.warning ? `${res.message} ${res.warning}` : res.message);
+    setExpMsgTone(res.ok ? 'success' : 'error');
+    if (res.ok) resetExpenseForm(activeGroup);
   };
 
   // Daily/equal helper: the payer actually paid the whole expense, so
@@ -494,34 +798,90 @@ export const BorrowLendView: React.FC = () => {
     const total =
       expMode === 'daily'
         ? round2(expSplits.filter((s) => expIncluded.has(s.personId)).reduce((s, x) => s + x.amount, 0))
-        : round2(parseFloat(expTotal) || 0);
+        : round2(parseAmountInput(expTotal) ?? 0);
     if (total <= 0 || !expPayer) return;
     setExpSplits((prev) => prev.map((s) => (s.personId === expPayer ? { ...s, paid: total } : s)));
+    setExpPaidDrafts((prev) => ({ ...prev, [expPayer]: formatAmountInput(total) }));
   };
 
   const startEditExpense = (expenseId: string) => {
     if (!activeGroup) return;
     const x = activeGroup.expenses.find((e) => e.id === expenseId);
     if (!x) return;
+    // Union of current members + expense split ids (P0-0 a): a member
+    // removed since the expense was saved can still be ticked + typed.
+    const unionIds = [...new Set([...activeGroup.memberIds, ...x.splits.map((sp) => sp.personId)])];
     setEditingExpenseId(expenseId);
     setExpDesc(x.description);
-    setExpTotal(String(x.totalAmount));
+    setExpTotal(formatAmountInput(x.totalAmount));
     setExpPayer(x.payerPersonId);
     setExpMode(x.mode);
     setExpDate(x.date.split('T')[0]);
     setExpIncluded(new Set(x.splits.map((s) => s.personId)));
-    setExpSplits(x.splits.map((s) => ({ ...s })));
+    setExpSplits(syncExpenseSplits(unionIds, x.splits.map((s) => ({ ...s }))));
+    setExpAmountDrafts(Object.fromEntries(x.splits.map((sp) => [sp.personId, sp.amount > 0 ? formatAmountInput(sp.amount) : ''])));
+    setExpPaidDrafts(Object.fromEntries(x.splits.map((sp) => [sp.personId, sp.paid > 0 ? formatAmountInput(sp.paid) : ''])));
+    setExpNotes(x.notes ?? '');
     setExpAffectsWallet(x.walletAffected ?? false);
     setExpWalletId(x.walletId ?? '');
     setExpIncludeInHistory(x.includeInHistory ?? true);
     setExpMsg('');
+    setExpMsgTone('error');
+    manuallyEditedRef.current = new Set();
+    paidEditedRef.current = new Set();
+  };
+
+  // --- settlement recording (D11) ---
+  const [settlementFrom, setSettlementFrom] = useState('');
+  const [settlementTo, setSettlementTo] = useState('');
+  const [settlementAmount, setSettlementAmount] = useState('');
+  const [settlementNotes, setSettlementNotes] = useState('');
+  const [settlementMsg, setSettlementMsg] = useState('');
+  const [confirmDeleteSettlementId, setConfirmDeleteSettlementId] = useState<string | null>(null);
+  const [confirmDeleteGroup, setConfirmDeleteGroup] = useState(false);
+  const [confirmDeleteExpenseId, setConfirmDeleteExpenseId] = useState<string | null>(null);
+
+  const prefillSettlement = (fromId: string, toId: string, amount: number) => {
+    setSettlementFrom(fromId);
+    setSettlementTo(toId);
+    setSettlementAmount(formatAmountInput(amount));
+    setSettlementMsg('');
+  };
+
+  const submitSettlement = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeGroup) return;
+    const amount = parseAmountInput(settlementAmount);
+    if (amount === null || amount <= 0) {
+      setSettlementMsg('Enter an amount greater than zero.');
+      return;
+    }
+    const res = recordGroupSettlement(activeGroup.id, {
+      fromPersonId: settlementFrom,
+      toPersonId: settlementTo,
+      amount,
+      date: expDate,
+      notes: settlementNotes,
+      includeInHistory: true,
+    });
+    setSettlementMsg(res.message);
+    if (res.ok) {
+      setSettlementAmount('');
+      setSettlementNotes('');
+    }
   };
 
   const shareSelectedExpenses = async () => {
     if (!activeGroup) return;
+    if (activeGroup.expenses.length === 0) {
+      setExpMsg('No expenses yet — nothing to share.');
+      setExpMsgTone('error');
+      return;
+    }
     const picked = activeGroup.expenses.filter((x) => selectedExpenses.has(x.id));
     if (picked.length === 0) {
       setExpMsg('Tick at least one expense to share.');
+      setExpMsgTone('error');
       return;
     }
     const lines = [
@@ -546,7 +906,7 @@ export const BorrowLendView: React.FC = () => {
     if (!activeGroup || !groupSummary) return;
     const row = groupSummary.perPerson.find((r) => r.id === memberId);
     if (!row) return;
-    const memberExpenses = groupSummary.visibleExpenses.filter(
+    const memberExpenses = groupSummary.allExpenses.filter(
       (x) => x.payerPersonId === memberId || x.splits.some((s) => s.personId === memberId)
     );
     const lines = [
@@ -569,6 +929,9 @@ export const BorrowLendView: React.FC = () => {
       ...groupSummary.settlements
         .filter((s) => s.fromId === memberId || s.toId === memberId)
         .map((s) => `${personNameOf(s.fromId)} pays ${personNameOf(s.toId)} ${cur}${s.amount.toLocaleString()}`),
+      ...(groupSummary.hiddenCount > 0
+        ? ['', `Note: ${groupSummary.hiddenCount} expense(s) are hidden from the timeline (Add to history off) but are included in the totals above.`]
+        : []),
     ];
     const res = await shareText(`Group — ${activeGroup.name} — ${row.name}`, lines.join('\n'), `mypaisa-group-${activeGroup.name}-${row.name}.txt`);
     setGroupShareMsg(res.message);
@@ -576,12 +939,16 @@ export const BorrowLendView: React.FC = () => {
 
   const shareFullGroup = async () => {
     if (!activeGroup || !groupSummary) return;
+    if (activeGroup.expenses.length === 0) {
+      setGroupShareMsg('No expenses yet — nothing to share.');
+      return;
+    }
     const lines = [
       `Group record — ${activeGroup.name}`,
       `Shared from My Paisa on ${new Date().toLocaleDateString()}`,
       '',
       `Total group spending: ${cur}${groupSummary.groupTotal.toLocaleString()}`,
-      `Equal share if split evenly: ${cur}${groupSummary.equalShare.toLocaleString()} per member`,
+      `Equal share if split evenly: ${cur}${groupSummary.equalShare.toLocaleString()} per participating member`,
       '',
       'Per person:',
       ...groupSummary.perPerson.map(
@@ -595,8 +962,11 @@ export const BorrowLendView: React.FC = () => {
           }`
       ),
       '',
+      ...(groupSummary.hiddenCount > 0
+        ? [`Note: ${groupSummary.hiddenCount} expense(s) are hidden from the timeline (Add to history off) but are included in the totals above.`, '']
+        : []),
       'Expenses:',
-      ...groupSummary.visibleExpenses.map(
+      ...groupSummary.allExpenses.map(
         (x) =>
           `${fmtDate(x.date)} — ${x.description}: ${cur}${x.totalAmount.toLocaleString()} (paid by ${personNameOf(x.payerPersonId)}; ${x.splits
             .map((s) => `${personNameOf(s.personId)} ${cur}${s.amount.toLocaleString()}`)
@@ -607,6 +977,15 @@ export const BorrowLendView: React.FC = () => {
       ...(groupSummary.settlements.length > 0
         ? groupSummary.settlements.map((s) => `${personNameOf(s.fromId)} pays ${personNameOf(s.toId)} ${cur}${s.amount.toLocaleString()}`)
         : ['Everyone is settled.']),
+      '',
+      ...(activeGroup.settlements && activeGroup.settlements.length > 0
+        ? [
+            'Recorded payments:',
+            ...activeGroup.settlements.map(
+              (st) => `${fmtDate(st.date)} — ${personNameOf(st.fromPersonId)} paid ${personNameOf(st.toPersonId)} ${cur}${st.amount.toLocaleString()}${st.notes ? ` (${st.notes})` : ''}`
+            ),
+          ]
+        : []),
     ];
     const res = await shareText(`Group — ${activeGroup.name}`, lines.join('\n'), `mypaisa-group-${activeGroup.name}.txt`);
     setGroupShareMsg(res.message);
@@ -624,10 +1003,19 @@ export const BorrowLendView: React.FC = () => {
       setOpenPersonId(null);
       closeAction();
       setSelectedEntries(new Set());
+      setShareMsg('');
+      setPersonAiSummary(null);
+      setPersonAiSource(null);
     } else if (openGroupId !== null) {
+      // D19: leaving the group clears every stale group message and
+      // resets the expense form, so Back never reopens a dirty form.
       setOpenGroupId(null);
-      setEditingExpenseId(null);
       setGroupMemberFilter(null);
+      setGroupError('');
+      setGroupInfo('');
+      setGroupShareMsg('');
+      setSettlementMsg('');
+      resetExpenseForm(activeGroup);
     }
     return true;
   });
@@ -643,7 +1031,7 @@ export const BorrowLendView: React.FC = () => {
     const { lentTotal, borrowedTotal, paidTotal, waivedTotal, hiddenCount } = summary;
 
     return (
-      <div className="flex flex-col gap-5 pb-28">
+      <div className="flex flex-col gap-5">
         <div className="flex items-center gap-2">
           <button
             type="button"
@@ -669,7 +1057,7 @@ export const BorrowLendView: React.FC = () => {
             {cur}
             {Math.abs(net).toLocaleString()}
           </p>
-          <div className="mt-5 grid grid-cols-4 gap-2.5">
+          <div className="mt-5 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
             {[
               { label: 'Lent', value: lentTotal },
               { label: 'Borrowed', value: borrowedTotal },
@@ -914,11 +1302,7 @@ export const BorrowLendView: React.FC = () => {
                             </button>
                             <button
                               type="button"
-                              onClick={() => {
-                                if (window.confirm('Delete this entry? Any wallet move it made will be reversed.')) {
-                                  deletePersonEntry(activePerson.id, entry.id);
-                                }
-                              }}
+                              onClick={() => setConfirmDeleteEntryId(entry.id)}
                               className="flex items-center gap-1 text-[11px] font-bold text-rose-400"
                             >
                               <Trash2 className="h-3 w-3" /> Delete
@@ -934,18 +1318,58 @@ export const BorrowLendView: React.FC = () => {
           )}
         </div>
 
+        {deletePersonResult && <p className="text-xs font-semibold text-rose-400" role="alert">{deletePersonResult}</p>}
+
+        {/* All records for this person, across every module (v4.2 person detail). */}
+        <PersonAllRecords
+          personId={activePerson.id}
+          personAggregateFor={personAggregateFor}
+          personNameOf={personNameOf}
+          cur={cur}
+          isDark={isDark}
+          aiSummary={personAiSummary}
+          aiSource={personAiSource}
+          aiBusy={personAiBusy}
+          onAiSummary={async () => {
+            setPersonAiBusy(true);
+            const res = await requestPersonAiSummary(activePerson.id);
+            setPersonAiSummary(res.text);
+            setPersonAiSource(res.source);
+            setPersonAiBusy(false);
+          }}
+        />
+
         <button
           type="button"
-          onClick={() => {
-            if (window.confirm(`Delete ${activePerson.name} and their full history? Wallet moves from their entries will be reversed.`)) {
-              deleteBorrowLendPerson(activePerson.id);
-              setOpenPersonId(null);
-            }
-          }}
+          onClick={() => setConfirmDeletePerson(true)}
           className="flex items-center justify-center gap-2 rounded-2xl border border-rose-500/30 bg-rose-500/10 py-3 text-xs font-bold uppercase tracking-wide text-rose-400"
         >
           <Trash2 className="h-4 w-4" /> Delete this person
         </button>
+        <ConfirmDialog
+          open={confirmDeletePerson}
+          title={`Delete ${activePerson.name}?`}
+          message="Their full borrow/lend history will be deleted and wallet moves reversed. If they still have a group balance, deletion is blocked until it is settled — group history is never left as a 'Removed member' ghost."
+          confirmLabel="Delete person"
+          onConfirm={() => {
+            const res = deletePersonWithGroups(activePerson.id);
+            setConfirmDeletePerson(false);
+            if (res.ok) setOpenPersonId(null);
+            else setDeletePersonResult(res.message);
+          }}
+          onCancel={() => setConfirmDeletePerson(false)}
+        />
+        <ConfirmDialog
+          open={confirmDeleteEntryId !== null}
+          title="Delete this entry?"
+          message="Any wallet move it made will be reversed."
+          confirmLabel="Delete entry"
+          onConfirm={() => {
+            if (confirmDeleteEntryId) deletePersonEntry(activePerson.id, confirmDeleteEntryId);
+            setConfirmDeleteEntryId(null);
+          }}
+          onCancel={() => setConfirmDeleteEntryId(null)}
+        />
       </div>
     );
   }
@@ -966,11 +1390,19 @@ export const BorrowLendView: React.FC = () => {
     const removed = (activeGroup.removedMemberIds ?? []).map((id) => ({ id, name: personNameOf(id), removed: true }));
 
     return (
-      <div className="flex flex-col gap-5 pb-28">
+      <div className="flex flex-col gap-5">
         <div className="flex items-center gap-2">
           <button
             type="button"
-            onClick={() => { setOpenGroupId(null); setEditingExpenseId(null); setGroupMemberFilter(null); }}
+            onClick={() => {
+              setOpenGroupId(null);
+              setGroupMemberFilter(null);
+              setGroupError('');
+              setGroupInfo('');
+              setGroupShareMsg('');
+              setSettlementMsg('');
+              resetExpenseForm(activeGroup);
+            }}
             className="mp-tap flex items-center justify-center rounded-full text-zinc-400"
             aria-label="Back to groups"
           >
@@ -1021,13 +1453,93 @@ export const BorrowLendView: React.FC = () => {
             <div className="mt-4 border-t border-zinc-800 pt-3">
               <p className="mb-2 text-[11px] font-bold uppercase mp-text-3">Who pays whom</p>
               {settlements.map((s, i) => (
-                <p key={i} className="text-xs mp-text-2">
-                  {personNameOf(s.fromId)} pays {personNameOf(s.toId)} {cur}
-                  {s.amount.toLocaleString()}
-                </p>
+                <div key={i} className="flex items-center justify-between gap-2">
+                  <p className="text-xs mp-text-2">
+                    {personNameOf(s.fromId)} pays {personNameOf(s.toId)} {cur}
+                    {s.amount.toLocaleString()}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => prefillSettlement(s.fromId, s.toId, s.amount)}
+                    className="shrink-0 rounded-lg border border-zinc-800 px-2 py-1 text-[11px] font-bold mp-brand-fg"
+                  >
+                    Record payment
+                  </button>
+                </div>
               ))}
             </div>
           )}
+          {(activeGroup.settlements?.length ?? 0) > 0 && (
+            <div className="mt-4 border-t border-zinc-800 pt-3">
+              <p className="mb-2 text-[11px] font-bold uppercase mp-text-3">Recorded payments</p>
+              {activeGroup.settlements!.map((st) => (
+                <div key={st.id} className="flex items-center justify-between gap-2 py-0.5">
+                  <p className="text-xs mp-text-2">
+                    {fmtDate(st.date)} — {personNameOf(st.fromPersonId)} paid {personNameOf(st.toPersonId)} {cur}
+                    {st.amount.toLocaleString()}
+                    {st.notes ? ` (${st.notes})` : ''}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDeleteSettlementId(st.id)}
+                    className="shrink-0 text-[11px] font-bold text-rose-400"
+                    aria-label="Delete recorded payment"
+                  >
+                    Delete
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="mp-card p-5">
+          <h3 className="mb-1 text-sm font-bold">Record a settlement payment</h3>
+          <p className="mb-3 text-[11px] mp-text-3">
+            A payment between members — wallet-neutral, shown in history, and counted in the balances above. It is not an expense.
+          </p>
+          <form onSubmit={submitSettlement} className="flex flex-col gap-3">
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="mb-1 block text-xs font-semibold mp-text-2">Paid by</label>
+                <select value={settlementFrom} onChange={(e) => setSettlementFrom(e.target.value)} className={FIELD}>
+                  <option value="">Select…</option>
+                  {members.map((m) => (
+                    <option key={m.id} value={m.id}>{m.name}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold mp-text-2">Paid to</label>
+                <select value={settlementTo} onChange={(e) => setSettlementTo(e.target.value)} className={FIELD}>
+                  <option value="">Select…</option>
+                  {members.map((m) => (
+                    <option key={m.id} value={m.id}>{m.name}</option>
+                  ))}
+                </select>
+              </div>
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold mp-text-2">Amount ({cur})</label>
+              <input type="text" inputMode="decimal" enterKeyHint="done" value={settlementAmount} onChange={(e) => setSettlementAmount(e.target.value)} onBlur={(e) => { const v = parseAmountInput(e.target.value); if (v !== null) setSettlementAmount(formatAmountInput(v)); }} placeholder="0" className={FIELD} />
+            </div>
+            <input autoCapitalize="sentences" spellCheck={true} inputMode="text" enterKeyHint="next" value={settlementNotes} onChange={(e) => setSettlementNotes(e.target.value)} placeholder="Note (optional)" className={FIELD} />
+            {settlementMsg && <p className="text-xs font-semibold text-rose-400">{settlementMsg}</p>}
+            <button type="submit" className="mp-brand-bg rounded-xl py-3 text-sm font-bold" style={{ color: 'var(--brand-ink)' }}>
+              Record payment
+            </button>
+          </form>
+          <ConfirmDialog
+            open={confirmDeleteSettlementId !== null}
+            title="Delete this recorded payment?"
+            message="The balance will go back to how it was before this payment was recorded."
+            confirmLabel="Delete payment"
+            onConfirm={() => {
+              if (confirmDeleteSettlementId) deleteGroupSettlement(activeGroup.id, confirmDeleteSettlementId);
+              setConfirmDeleteSettlementId(null);
+            }}
+            onCancel={() => setConfirmDeleteSettlementId(null)}
+          />
         </div>
 
         {dailyTotals.length > 0 && (
@@ -1042,9 +1554,11 @@ export const BorrowLendView: React.FC = () => {
                     <span className="mp-num font-bold">{cur}{d.total.toLocaleString()}</span>
                   </div>
                   <p className="mt-1 text-[11px] mp-text-2">
-                    {d.perPerson.map((pp) => `${personNameOf(pp.id)} ${cur}${pp.amount.toLocaleString()}`).join(' · ')}
+                    {d.perPerson.map((pp) => `${personNameOf(pp.id)}: spent ${cur}${pp.share.toLocaleString()}, paid ${cur}${pp.paid.toLocaleString()}`).join(' · ')}
                   </p>
-                  <p className="mt-1 text-[11px] mp-text-3">Running total: {cur}{d.runningTotal.toLocaleString()} · {d.count} record{d.count === 1 ? '' : 's'}</p>
+                  <p className="mt-1 text-[11px] mp-text-3">
+                    Paid that day: {cur}{d.paidTotal.toLocaleString()} · Running total: {cur}{d.runningTotal.toLocaleString()} · {d.count} record{d.count === 1 ? '' : 's'}
+                  </p>
                 </div>
               ))}
             </div>
@@ -1070,7 +1584,14 @@ export const BorrowLendView: React.FC = () => {
         <div className="mp-card p-5">
           <div className="mb-3 flex items-center justify-between">
             <h3 className="text-sm font-bold">Members</h3>
-            <button type="button" onClick={() => setIsRenaming(!isRenaming)} className="flex items-center gap-1 text-[11px] font-bold mp-brand-fg">
+            <button
+              type="button"
+              onClick={() => {
+                setRenameName(activeGroup.name);
+                setIsRenaming(!isRenaming);
+              }}
+              className="flex items-center gap-1 text-[11px] font-bold mp-brand-fg"
+            >
               <Pencil className="h-3 w-3" /> Rename group
             </button>
           </div>
@@ -1101,8 +1622,20 @@ export const BorrowLendView: React.FC = () => {
                     type="button"
                     onClick={() => {
                       const res = removeGroupMember(activeGroup.id, m.id);
-                      if (!res.ok) setGroupError(res.message);
-                      else setGroupError('');
+                      if (!res.ok) {
+                        setGroupError(res.message);
+                      } else {
+                        setGroupError('');
+                        // D8: prune the open expense form so the removed
+                        // member cannot be typed into afterwards.
+                        const remaining = activeGroup.memberIds.filter((id) => id !== m.id);
+                        setExpIncluded((prev) => {
+                          const next = new Set(prev);
+                          next.delete(m.id);
+                          return next;
+                        });
+                        setExpSplits((prev) => syncExpenseSplits(remaining, prev));
+                      }
                     }}
                     className="text-[11px] font-bold text-rose-400"
                   >
@@ -1112,25 +1645,25 @@ export const BorrowLendView: React.FC = () => {
               </div>
             ))}
           </div>
-          <form
-            className="mt-3 flex gap-2"
-            onSubmit={(e) => {
-              e.preventDefault();
-              const res = addGroupMember(activeGroup.id, newMemberName);
-              setGroupError(res.ok ? '' : res.message);
-              if (res.ok) {
-                setNewMemberName('');
-                const id = res.personId;
-                if (id) {
+          <div className="mt-3 flex flex-col gap-2">
+            <PersonPicker
+              value={null}
+              label="Add a member"
+              placeholder="Pick a person…"
+              onChange={(id, person) => {
+                if (!id || !person) return;
+                const res = addGroupMember(activeGroup.id, person.name, id);
+                setGroupError(res.ok ? '' : res.message);
+                if (res.ok) {
+                  // P0-0(a): the new member is synced into the open
+                  // form immediately, editable without reopening.
                   setExpIncluded((prev) => new Set(prev).add(id));
-                  setExpSplits((prev) => [...prev, { personId: id, amount: 0, paid: 0 }]);
+                  setExpSplits((prev) => syncExpenseSplits([...prev.map((sp) => sp.personId), id], prev));
                 }
-              }
-            }}
-          >
-            <input autoCapitalize="sentences" spellCheck={true} inputMode="text" enterKeyHint="next" value={newMemberName} onChange={(e) => setNewMemberName(e.target.value)} className={FIELD} placeholder="Add a member by name" />
-            <button type="submit" className="mp-brand-bg shrink-0 rounded-xl px-4 text-xs font-bold" style={{ color: 'var(--brand-ink)' }}>Add</button>
-          </form>
+              }}
+            />
+            <p className="text-[11px] mp-text-3">Pick an existing person, or choose “Add New Person” to create one on the spot.</p>
+          </div>
           <p className="mt-2 text-[11px] mp-text-3">Members are borrow/lend persons too, but group balances never change their individual nets.</p>
         </div>
 
@@ -1141,7 +1674,7 @@ export const BorrowLendView: React.FC = () => {
             <div className="grid grid-cols-2 gap-2">
               <div>
                 <label className="mb-1 block text-xs font-semibold mp-text-2">Split mode</label>
-                <select value={expMode} onChange={(e) => setExpMode(e.target.value as 'equal' | 'daily')} className={FIELD}>
+                <select value={expMode} onChange={(e) => onModeChange(e.target.value as 'equal' | 'daily')} className={FIELD}>
                   <option value="equal">Equal split (total → per head)</option>
                   <option value="daily">Daily records (per-person amounts)</option>
                 </select>
@@ -1154,95 +1687,122 @@ export const BorrowLendView: React.FC = () => {
             <div className="grid grid-cols-2 gap-2">
               <div>
                 <label className="mb-1 block text-xs font-semibold mp-text-2">Total ({cur})</label>
-                <input enterKeyHint="done"
-                  type="number"
-                  inputMode="decimal"
-                  value={expMode === 'daily' ? String(expSplits.filter((s) => expIncluded.has(s.personId)).reduce((s, x) => s + x.amount, 0) || '') : expTotal}
-                  onChange={(e) => {
-                    setExpTotal(e.target.value);
-                    refreshEqualSplits(e.target.value, expIncluded);
-                  }}
-                  disabled={expMode === 'daily'}
-                  className={FIELD}
-                  placeholder="0"
-                />
+                {expMode === 'daily' ? (
+                  <p className="rounded-xl border border-zinc-800 bg-zinc-900 px-3.5 py-3 text-sm font-bold" aria-live="polite">
+                    {cur}
+                    {round2(expSplits.filter((sp) => expIncluded.has(sp.personId)).reduce((acc, sp) => acc + sp.amount, 0)).toLocaleString()}
+                  </p>
+                ) : (
+                  <input
+                    enterKeyHint="done"
+                    type="text"
+                    inputMode="decimal"
+                    value={expTotal}
+                    onChange={(e) => onTotalChange(e.target.value)}
+                    onBlur={(e) => {
+                      const v = parseAmountInput(e.target.value);
+                      if (v !== null) setExpTotal(formatAmountInput(v));
+                    }}
+                    className={FIELD}
+                    placeholder="0"
+                  />
+                )}
+                {expMode === 'daily' && (
+                  <p className="mt-1 text-[11px] mp-text-3">Total is calculated automatically — type each person&apos;s amount below.</p>
+                )}
               </div>
               <div>
                 <label className="mb-1 block text-xs font-semibold mp-text-2">Paid by</label>
-                <select value={expPayer} onChange={(e) => setExpPayer(e.target.value)} className={FIELD}>
+                <select value={expPayer} onChange={(e) => onPayerChange(e.target.value)} className={FIELD}>
                   {members.map((m) => (
                     <option key={m.id} value={m.id}>{m.name}</option>
                   ))}
                 </select>
+                {expPayer && userProfile.name.trim() && normalizePersonName(personNameOf(expPayer)) !== normalizePersonName(userProfile.name) && (
+                  <p className="mt-1 text-[11px] text-amber-400">Another member paid — the wallet option below usually stays off.</p>
+                )}
               </div>
             </div>
+            <input autoCapitalize="sentences" spellCheck={true} inputMode="text" enterKeyHint="next" value={expNotes} onChange={(e) => setExpNotes(e.target.value)} className={FIELD} placeholder="Notes (optional)" />
             <div className="flex flex-col gap-2">
-              <p className="text-[11px] font-bold uppercase mp-text-3">Per-person amounts {expMode === 'equal' ? '(editable before saving)' : '(each record = one person\'s amount)'}</p>
+              <p className="text-[11px] font-bold uppercase mp-text-3">Per-person amounts {expMode === 'equal' ? '(editable before saving)' : "(each record = one person's amount)"}</p>
               <button type="button" onClick={markPayerPaidInFull} className="self-start text-[11px] font-bold mp-brand-fg">
                 Mark payer as paid in full (Paid = total)
               </button>
               {members.map((m) => {
-                const split = expSplits.find((s) => s.personId === m.id) ?? { personId: m.id, amount: 0, paid: 0 };
+                const split = expSplits.find((sp) => sp.personId === m.id) ?? { personId: m.id, amount: 0, paid: 0 };
                 const included = expIncluded.has(m.id);
                 return (
-                  <div key={m.id} className="grid grid-cols-[auto_1fr_1fr] items-center gap-2">
-                    <input
-                      type="checkbox"
-                      checked={included}
-                      onChange={(e) => {
-                        const next = new Set(expIncluded);
-                        if (e.target.checked) next.add(m.id);
-                        else next.delete(m.id);
-                        setExpIncluded(next);
-                        if (expMode === 'equal') refreshEqualSplits(expTotal, next);
-                      }}
-                      className="rounded"
-                      aria-label={`Include ${m.name}`}
-                    />
-                    <span className="min-w-0 truncate text-xs font-semibold">{m.name}</span>
-                    <div className="grid grid-cols-2 gap-2">
-                      <input enterKeyHint="done"
-                        type="number"
-                        inputMode="decimal"
-                        value={split.amount || ''}
-                        disabled={!included}
-                        onChange={(e) => {
-                          const v = parseFloat(e.target.value) || 0;
-                          setExpSplits((prev) => prev.map((s) => (s.personId === m.id ? { ...s, amount: v } : s)));
-                        }}
-                        placeholder="Share"
-                        className={FIELD}
+                  <div key={m.id} className="flex flex-col gap-1.5 min-[420px]:grid min-[420px]:grid-cols-[auto_minmax(0,1fr)_minmax(0,1fr)] min-[420px]:items-center min-[420px]:gap-2">
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={included}
+                        onChange={(e) => toggleInclude(m.id, e.target.checked)}
+                        className="h-5 w-5 shrink-0 rounded"
+                        aria-label={`Include ${m.name}`}
                       />
-                      <input enterKeyHint="done"
-                        type="number"
-                        inputMode="decimal"
-                        value={split.paid || ''}
-                        disabled={!included}
-                        onChange={(e) => {
-                          const v = parseFloat(e.target.value) || 0;
-                          setExpSplits((prev) => prev.map((s) => (s.personId === m.id ? { ...s, paid: v } : s)));
-                        }}
-                        placeholder="Paid"
-                        className={FIELD}
-                      />
+                      <span className="min-w-0 truncate text-xs font-semibold">{m.name}</span>
                     </div>
+                    <input
+                      enterKeyHint="done"
+                      type="text"
+                      inputMode="decimal"
+                      value={expAmountDrafts[m.id] ?? (split.amount > 0 ? formatAmountInput(split.amount) : '')}
+                      onChange={(e) => splitField(m.id, 'amount', e.target.value)}
+                      onBlur={() => splitBlur(m.id, 'amount')}
+                      placeholder="Share"
+                      aria-label={`${m.name} share amount`}
+                      className={FIELD}
+                    />
+                    <input
+                      enterKeyHint="done"
+                      type="text"
+                      inputMode="decimal"
+                      value={expPaidDrafts[m.id] ?? (split.paid > 0 ? formatAmountInput(split.paid) : '')}
+                      onChange={(e) => splitField(m.id, 'paid', e.target.value)}
+                      onBlur={() => splitBlur(m.id, 'paid')}
+                      placeholder="Paid"
+                      aria-label={`${m.name} paid amount`}
+                      className={FIELD}
+                    />
                   </div>
                 );
               })}
             </div>
-            <WalletPicker accounts={accounts} affectsWallet={expAffectsWallet} setAffectsWallet={setExpAffectsWallet} walletId={expWalletId} setWalletId={setExpWalletId} cur={cur} includeInHistory={expIncludeInHistory} setIncludeInHistory={setExpIncludeInHistory} />
-            {expMsg && <p className="text-xs font-semibold text-rose-400">{expMsg}</p>}
+            {(() => {
+              const total = expMode === 'daily'
+                ? round2(expSplits.filter((sp) => expIncluded.has(sp.personId)).reduce((acc, sp) => acc + sp.amount, 0))
+                : parseAmountInput(expTotal);
+              const warning = total !== null ? paidResidualWarning(syncExpenseSplits([...expIncluded], expSplits), total) : null;
+              return warning ? <p className="text-xs font-semibold text-amber-400" role="alert">{warning}</p> : null;
+            })()}
+            <WalletPicker
+              accounts={accounts}
+              affectsWallet={expAffectsWallet}
+              setAffectsWallet={setExpAffectsWallet}
+              walletId={expWalletId}
+              setWalletId={setExpWalletId}
+              cur={cur}
+              includeInHistory={expIncludeInHistory}
+              setIncludeInHistory={setExpIncludeInHistory}
+              walletLabel="Deduct the FULL total from the selected wallet"
+            />
+            {expMsg && (
+              <p className={`text-xs font-semibold ${expMsgTone === 'success' ? 'text-emerald-400' : 'text-rose-400'}`} role={expMsgTone === 'success' ? 'status' : 'alert'}>
+                {expMsg}
+              </p>
+            )}
             <div className="flex gap-2">
               <button type="submit" className="mp-brand-bg flex-1 rounded-xl py-3 text-sm font-bold" style={{ color: 'var(--brand-ink)' }}>
                 {editingExpenseId ? 'Save changes' : 'Add expense'}
               </button>
-              {editingExpenseId && (
-                <button type="button" onClick={() => setEditingExpenseId(null)} className="rounded-xl border border-zinc-800 px-4 text-xs font-semibold">
+              {editingExpenseId ? (
+                <button type="button" onClick={() => resetExpenseForm(activeGroup)} className="rounded-xl border border-zinc-800 px-4 text-xs font-semibold">
                   Cancel
                 </button>
-              )}
-              {!editingExpenseId && (
-                <button type="button" onClick={() => openExpenseForm(activeGroup.id)} className="rounded-xl border border-zinc-800 px-4 text-xs font-semibold">
+              ) : (
+                <button type="button" onClick={() => resetExpenseForm(activeGroup)} className="rounded-xl border border-zinc-800 px-4 text-xs font-semibold">
                   Reset split
                 </button>
               )}
@@ -1321,11 +1881,7 @@ export const BorrowLendView: React.FC = () => {
                       </button>
                       <button
                         type="button"
-                        onClick={() => {
-                          if (window.confirm(`Delete "${x.description}"? Any wallet move it made will be reversed.`)) {
-                            deleteGroupExpense(activeGroup.id, x.id);
-                          }
-                        }}
+                        onClick={() => setConfirmDeleteExpenseId(x.id)}
                         className="flex items-center gap-1 text-[11px] font-bold text-rose-400"
                       >
                         <Trash2 className="h-3 w-3" /> Delete
@@ -1341,23 +1897,41 @@ export const BorrowLendView: React.FC = () => {
 
         <button
           type="button"
-          onClick={() => {
-            if (window.confirm(`Delete group "${activeGroup.name}"? Its expenses and history will be removed; wallet moves will be reversed.`)) {
-              deleteGroup(activeGroup.id);
-              setOpenGroupId(null);
-            }
-          }}
+          onClick={() => setConfirmDeleteGroup(true)}
           className="flex items-center justify-center gap-2 rounded-2xl border border-rose-500/30 bg-rose-500/10 py-3 text-xs font-bold uppercase tracking-wide text-rose-400"
         >
           <Trash2 className="h-4 w-4" /> Delete this group
         </button>
+        <ConfirmDialog
+          open={confirmDeleteExpenseId !== null}
+          title="Delete this expense?"
+          message="Any wallet move it made will be reversed."
+          confirmLabel="Delete expense"
+          onConfirm={() => {
+            if (confirmDeleteExpenseId) deleteGroupExpense(activeGroup.id, confirmDeleteExpenseId);
+            setConfirmDeleteExpenseId(null);
+          }}
+          onCancel={() => setConfirmDeleteExpenseId(null)}
+        />
+        <ConfirmDialog
+          open={confirmDeleteGroup}
+          title={`Delete group "${activeGroup.name}"?`}
+          message="Its expenses and history will be removed; wallet moves will be reversed."
+          confirmLabel="Delete group"
+          onConfirm={() => {
+            deleteGroup(activeGroup.id);
+            setConfirmDeleteGroup(false);
+            setOpenGroupId(null);
+          }}
+          onCancel={() => setConfirmDeleteGroup(false)}
+        />
       </div>
     );
   }
 
   /* --------------------------------- list --------------------------------- */
   return (
-    <div className="flex flex-col gap-5 pb-28">
+    <div className="flex flex-col gap-5">
       <div className="mp-card p-6">
         <h2 className="text-lg font-bold tracking-tight">Borrow &amp; Lend</h2>
         <p className="mt-0.5 text-xs mp-text-3">One person, one timeline — settled history stays, and the next loan reopens the same person. Groups keep a separate ledger.</p>
@@ -1427,12 +2001,14 @@ export const BorrowLendView: React.FC = () => {
                   I borrowed
                 </button>
               </div>
-              <input autoCapitalize="sentences" spellCheck={true} inputMode="text" enterKeyHint="next" value={personName} onChange={(e) => setPersonName(e.target.value)} placeholder="Person's name" className={FIELD} list="bl-persons" />
-              <datalist id="bl-persons">
-                {borrowLendPersons.map((p) => (
-                  <option key={p.id} value={p.name} />
-                ))}
-              </datalist>
+              <PersonPicker
+                value={newPersonId}
+                label="Person"
+                onChange={(id, person) => {
+                  setNewPersonId(id);
+                  setPersonName(person?.name ?? '');
+                }}
+              />
               <input enterKeyHint="done" type="number" inputMode="decimal" value={totalAmount} onChange={(e) => setTotalAmount(e.target.value)} placeholder="Amount" className={FIELD} />
               <div className="grid grid-cols-2 gap-2">
                 <input type="date" value={dateInput} onChange={(e) => setDateInput(e.target.value)} className={FIELD} />
@@ -1511,6 +2087,10 @@ export const BorrowLendView: React.FC = () => {
               onSubmit={(e) => {
                 e.preventDefault();
                 const members = groupMembers.split(/[,\n]/).map((m) => m.trim()).filter(Boolean);
+                // Pre-resolve member ids so the expense form can open
+                // with the just-created members even before the new
+                // group lands in state (P0-0 a stale-closure fix).
+                const memberIds = members.map((m) => ensurePerson(m).personId);
                 const res = createGroup(groupName, members);
                 if (!res.ok) {
                   setGroupError(res.message);
@@ -1524,7 +2104,7 @@ export const BorrowLendView: React.FC = () => {
                   setOpenGroupId(res.groupId);
                   setGroupMemberFilter(null);
                   setShowDailySettlement(false);
-                  openExpenseForm(res.groupId);
+                  openExpenseForm(res.groupId, memberIds);
                 }
               }}
             >
@@ -1561,7 +2141,16 @@ export const BorrowLendView: React.FC = () => {
                   <button
                     key={g.id}
                     type="button"
-                    onClick={() => { setOpenGroupId(g.id); setGroupMemberFilter(null); setShowDailySettlement(false); openExpenseForm(g.id); }}
+                    onClick={() => {
+                      setOpenGroupId(g.id);
+                      setGroupMemberFilter(null);
+                      setShowDailySettlement(false);
+                      setGroupError('');
+                      setGroupInfo('');
+                      setGroupShareMsg('');
+                      setSettlementMsg('');
+                      openExpenseForm(g.id);
+                    }}
                     className="mp-card w-full p-4 text-left transition-transform active:scale-[0.99]"
                   >
                     <div className="flex items-center gap-3">

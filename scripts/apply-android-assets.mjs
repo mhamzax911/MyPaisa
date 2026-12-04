@@ -103,6 +103,23 @@ write(
 `
 );
 
+// Sharing a backup hands Gmail/Drive a content:// URI produced by Capacitor's
+// FileProvider. The provider refuses any path not listed here, which is why a
+// share can silently do nothing. (Ported from the v3.3 reference script.)
+write(
+  'xml/file_paths.xml',
+  `<?xml version="1.0" encoding="utf-8"?>
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <files-path name="app_files" path="." />
+    <cache-path name="app_cache" path="." />
+    <external-path name="external" path="." />
+    <external-files-path name="external_files" path="." />
+    <external-cache-path name="external_cache" path="." />
+    <external-media-path name="external_media" path="." />
+</paths>
+`
+);
+
 // Android 12+ uses the SplashScreen API; without this the system draws a plain
 // white window behind our splash for a frame or two.
 write(
@@ -148,9 +165,38 @@ if (fs.existsSync(manifestPath)) {
     xml = xml.replace(/(<activity[^>]*android:name="[^"]*MainActivity")/, '$1\n            android:screenOrientation="portrait"');
   }
 
+  // Google sign-in leaves the WebView for the system browser and comes back
+  // through this custom scheme. Without the filter the redirect goes nowhere
+  // and the sign-in button hangs forever. (Ported from the v3.3 reference.)
+  if (!xml.includes('oauth2redirect')) {
+    const activityEnd = xml.indexOf('</activity>');
+    if (activityEnd !== -1) {
+      const filter = [
+        '',
+        '            <intent-filter>',
+        '                <action android:name="android.intent.action.VIEW" />',
+        '                <category android:name="android.intent.category.DEFAULT" />',
+        '                <category android:name="android.intent.category.BROWSABLE" />',
+        '                <data android:scheme="com.sihfz.mypaisa" android:path="/oauth2redirect" />',
+        '            </intent-filter>',
+        '        ',
+      ].join('\n');
+      xml = xml.slice(0, activityEnd) + filter + xml.slice(activityEnd);
+    }
+  }
+
+  // "Save backup to phone" writes into public Documents. Android 10 and below
+  // need this declared; 11+ grants it for Documents implicitly, hence maxSdk.
+  if (!xml.includes('WRITE_EXTERNAL_STORAGE')) {
+    xml = xml.replace(
+      '<application',
+      '<uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />\n\n    <application'
+    );
+  }
+
   if (xml !== before) {
     fs.writeFileSync(manifestPath, xml);
-    console.log('[assets] patched AndroidManifest.xml (allowBackup=false, portrait)');
+    console.log('[assets] patched AndroidManifest.xml (allowBackup=false, portrait, storage, oauth)');
   }
 }
 

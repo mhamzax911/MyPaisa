@@ -58,12 +58,13 @@ export function isTransactionVisibleInHistory(
   return true;
 }
 
-/** Exact person-matching rule above. */
+/** Exact person-matching rule above. v4.2: tx.personId (the History person field) also matches. */
 export function transactionMatchesPerson(
   tx: Transaction,
   person: BorrowLendPerson,
   groups: readonly BorrowLendGroup[]
 ): boolean {
+  if (tx.personId === person.id) return true;
   if (tx.relatedId === person.id) return true;
   if (tx.linkedEntryId && person.entries.some((e) => e.id === tx.linkedEntryId)) return true;
   if (person.entries.some((e) => e.linkedTransactionId === tx.id)) return true;
@@ -83,6 +84,10 @@ export function transactionContextLabel(
   persons: readonly BorrowLendPerson[],
   groups: readonly BorrowLendGroup[]
 ): string | null {
+  if (tx.personId) {
+    const person = persons.find((p) => p.id === tx.personId);
+    if (person) return person.name;
+  }
   if (tx.relatedId) {
     const person = persons.find((p) => p.id === tx.relatedId);
     if (person) return person.name;

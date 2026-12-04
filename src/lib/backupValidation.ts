@@ -57,6 +57,9 @@ const SECRET_FIELD_NAMES = new Set([
   'supabaseSecretKey',
   'pinCode',
   'pinHash',
+  // v4.2: the Drive OAuth Client ID is a per-device runtime setting,
+  // never part of a backup file (same rule as other local-only config).
+  'googleClientId',
 ]);
 
 function isSecretField(key: string): boolean {
@@ -111,6 +114,7 @@ const VALIDATORS: Record<string, RecordValidator> = {
     if (!hasId(r)) return 'missing id';
     if (!isNonEmptyString(r.title)) return 'missing title';
     if (!isFiniteNumber(r.amount)) return 'amount is not a finite number';
+    if (r.amount <= 0) return 'amount must be greater than zero';
     if (typeof r.type !== 'string' || !TRANSACTION_TYPES.has(r.type)) return 'invalid type';
     if (!isNonEmptyString(r.mainCategory)) return 'missing mainCategory';
     if (!isNonEmptyString(r.category)) return 'missing category';
@@ -131,7 +135,9 @@ const VALIDATORS: Record<string, RecordValidator> = {
     if (!hasId(r)) return 'missing id';
     if (!isNonEmptyString(r.title)) return 'missing title';
     if (!isFiniteNumber(r.targetAmount)) return 'targetAmount is not a finite number';
+    if (r.targetAmount <= 0) return 'targetAmount must be greater than zero';
     if (!isFiniteNumber(r.currentAmount)) return 'currentAmount is not a finite number';
+    if (r.currentAmount < 0) return 'currentAmount cannot be negative';
     return null;
   },
   borrowLend: (r) => {
@@ -145,6 +151,7 @@ const VALIDATORS: Record<string, RecordValidator> = {
     if (!hasId(r)) return 'missing id';
     if (!isNonEmptyString(r.title)) return 'missing title';
     if (!isFiniteNumber(r.amount)) return 'amount is not a finite number';
+    if (r.amount <= 0) return 'amount must be greater than zero';
     if (typeof r.dueDateDay !== 'number' || !Number.isInteger(r.dueDateDay) || r.dueDateDay < 1 || r.dueDateDay > 31) {
       return 'dueDateDay must be an integer from 1 to 31';
     }
@@ -193,10 +200,14 @@ const VALIDATORS: Record<string, RecordValidator> = {
     if (!isNonEmptyString(r.name)) return 'missing name';
     if (r.entries !== undefined && !Array.isArray(r.entries)) return 'entries must be a list';
     if (Array.isArray(r.entries)) {
+      const kinds = new Set(['lent', 'borrowed', 'repayment', 'waived']);
       for (const e of r.entries) {
         if (!isRecord(e as unknown)) return 'entry is not an object';
         const er = e as unknown as Record<string, unknown>;
         if (!isFiniteNumber(er.amount)) return 'entry amount is not a finite number';
+        if (er.amount <= 0) return 'entry amount must be greater than zero';
+        if (typeof er.kind !== 'string' || !kinds.has(er.kind)) return 'entry kind is invalid';
+        if (!isParseableDate(er.date)) return 'entry date is not parseable';
       }
     }
     return null;
@@ -206,6 +217,25 @@ const VALIDATORS: Record<string, RecordValidator> = {
     if (!isNonEmptyString(r.name)) return 'missing name';
     if (r.memberIds !== undefined && !Array.isArray(r.memberIds)) return 'memberIds must be a list';
     if (r.expenses !== undefined && !Array.isArray(r.expenses)) return 'expenses must be a list';
+    if (Array.isArray(r.expenses)) {
+      for (const x of r.expenses) {
+        if (!isRecord(x as unknown)) return 'expense is not an object';
+        const xr = x as unknown as Record<string, unknown>;
+        if (!isFiniteNumber(xr.totalAmount)) return 'expense totalAmount is not a finite number';
+        if (xr.totalAmount <= 0) return 'expense totalAmount must be greater than zero';
+        if (!isParseableDate(xr.date)) return 'expense date is not parseable';
+        if (xr.splits !== undefined && !Array.isArray(xr.splits)) return 'expense splits must be a list';
+        if (Array.isArray(xr.splits)) {
+          for (const s of xr.splits) {
+            if (!isRecord(s as unknown)) return 'split is not an object';
+            const sr = s as unknown as Record<string, unknown>;
+            if (!isNonEmptyString(sr.personId)) return 'split is missing personId';
+            if (!isFiniteNumber(sr.amount) || sr.amount < 0) return 'split amount must be zero or more';
+            if (!isFiniteNumber(sr.paid) || sr.paid < 0) return 'split paid must be zero or more';
+          }
+        }
+      }
+    }
     return null;
   },
 };
@@ -233,9 +263,18 @@ export interface ValidatedBackupData {
   userProfile?: UserProfile;
 }
 
+/** Per-store raw/valid/skipped counts for the Restore Diagnostics panel (v4.2). Counts only — no record content. */
+export interface StoreCount {
+  store: string;
+  raw: number;
+  valid: number;
+  skipped: number;
+  firstSkipReason: string | null;
+}
+
 export type BackupValidationResult =
-  | { ok: true; data: ValidatedBackupData; skipped: SkippedRecord[]; restored: number }
-  | { ok: false; message: string };
+  | { ok: true; data: ValidatedBackupData; skipped: SkippedRecord[]; restored: number; counts: StoreCount[] }
+  | { ok: false; message: string; counts?: StoreCount[] };
 
 const STORE_KEYS = Object.keys(VALIDATORS);
 
@@ -289,6 +328,7 @@ export function validateBackupObject(parsed: unknown): BackupValidationResult {
   };
 
   let restored = 0;
+  const counts: StoreCount[] = [];
 
   for (const key of STORE_KEYS) {
     const value = parsed[key];
@@ -297,27 +337,44 @@ export function validateBackupObject(parsed: unknown): BackupValidationResult {
       return {
         ok: false,
         message: `Invalid record in "${key}": expected a list of records. No data was changed.`,
+        counts,
       };
     }
     const validate = VALIDATORS[key];
+    const seenIds = new Set<string>();
+    let valid = 0;
+    let skippedCount = 0;
+    let firstSkipReason: string | null = null;
     for (let i = 0; i < value.length; i++) {
       const rec = value[i];
+      const skip = (reason: string, id: string) => {
+        skipped.push({ store: key, id, reason });
+        skippedCount++;
+        if (firstSkipReason === null) firstSkipReason = reason;
+      };
       if (!isRecord(rec)) {
-        skipped.push({ store: key, id: `#${i}`, reason: 'record is not an object' });
+        skip('record is not an object', `#${i}`);
         continue;
       }
       const reason = validate(rec);
       if (reason) {
-        skipped.push({
-          store: key,
-          id: typeof rec.id === 'string' ? rec.id : `#${i}`,
-          reason,
-        });
+        skip(reason, typeof rec.id === 'string' ? rec.id : `#${i}`);
         continue;
       }
+      // v4.2: duplicate ids in one store are deduped (first wins) rather
+      // than written twice — a duplicated id must never create two
+      // records that later diverge.
+      const id = rec.id as string;
+      if (seenIds.has(id)) {
+        skip('duplicate id in this store (first copy kept)', id);
+        continue;
+      }
+      seenIds.add(id);
       (data[key as keyof ValidatedBackupData] as unknown[]).push(rec as never);
       restored += 1;
+      valid++;
     }
+    counts.push({ store: key, raw: value.length, valid, skipped: skippedCount, firstSkipReason });
   }
 
   // Profile: accept `userProfile` (current) or legacy `profile`. Secrets are
@@ -345,7 +402,7 @@ export function validateBackupObject(parsed: unknown): BackupValidationResult {
     };
   }
 
-  return { ok: true, data, skipped, restored };
+  return { ok: true, data, skipped, restored, counts };
 }
 
 /** Human-readable restore summary, including any skipped invalid records. */

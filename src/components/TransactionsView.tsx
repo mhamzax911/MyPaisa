@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, memo } from 'react';
 import { useFinancials } from '../state/FinancialContext';
 import { Transaction } from '../types';
 import {
@@ -13,14 +13,90 @@ import {
 } from 'lucide-react';
 import { AddTransactionModal } from './AddTransactionModal';
 import { TransactionDetailModal } from './TransactionDetailModal';
+import { PersonPicker } from './PersonPicker';
+import { mainNames, subNames } from '../lib/categories';
 import {
   isTransactionVisibleInHistory,
   transactionContextLabel,
   transactionMatchesPerson,
 } from '../lib/history';
 
+/** Memoised row (efficiency): list re-renders do not re-render every row. */
+const TransactionRow = memo(function TransactionRow({
+  tx,
+  contextLabel,
+  currencySymbol,
+  onOpen,
+}: {
+  tx: Transaction;
+  contextLabel?: string;
+  currencySymbol: string;
+  onOpen: (tx: Transaction) => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={() => onOpen(tx)}
+      className="flex w-full items-center justify-between gap-3 p-4 hover:bg-zinc-900/60 rounded-2xl transition-all text-left"
+    >
+      <div className="flex min-w-0 flex-1 items-center gap-3.5">
+        <div
+          className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl text-xs font-bold ${
+            tx.type === 'income'
+              ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20'
+              : tx.type === 'expense'
+              ? 'bg-rose-500/10 text-rose-400 border border-rose-500/20'
+              : tx.type === 'transfer'
+              ? 'bg-violet-500/10 text-violet-400 border border-violet-500/20'
+              : 'bg-indigo-500/10 text-indigo-400 border border-indigo-500/20'
+          }`}
+        >
+          {tx.type === 'income' ? (
+            <ArrowUpRight className="h-5 w-5" />
+          ) : tx.type === 'expense' ? (
+            <ArrowDownRight className="h-5 w-5" />
+          ) : tx.type === 'transfer' ? (
+            <ArrowLeftRight className="h-5 w-5" />
+          ) : (
+            <Users className="h-5 w-5" />
+          )}
+        </div>
+
+        <div className="min-w-0 flex-1">
+          <h4 className="truncate text-sm font-semibold text-white" title={tx.title}>
+            {tx.title}
+            {tx.isPending && (
+              <span className="ml-2 rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-bold uppercase text-amber-400">Pending</span>
+            )}
+          </h4>
+          <p className="mp-clamp-2 mt-0.5 break-words text-[11px] text-zinc-500">
+            {contextLabel ? `${contextLabel} · ` : ''}
+            {tx.paymentMethodDetail ?? tx.paymentMethod}{tx.type === 'transfer' ? ' · Transfer (not income/expense)' : ''}{tx.excludeFromTotals && tx.type !== 'transfer' ? ' · Excluded from totals' : ''}
+          </p>
+        </div>
+      </div>
+
+      <span
+        className={`mp-num shrink-0 text-base font-semibold ${
+          tx.type === 'income'
+            ? 'text-emerald-400'
+            : tx.type === 'expense'
+            ? 'text-rose-400'
+            : tx.type === 'transfer'
+            ? 'text-violet-400'
+            : 'text-indigo-400'
+        }`}
+      >
+        {tx.type === 'transfer' ? '⇄' : tx.type === 'income' ? '+' : '-'}
+        {currencySymbol}
+        {tx.amount.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+      </span>
+    </button>
+  );
+});
+
 export const TransactionsView: React.FC = () => {
-  const { transactions, borrowLendPersons, borrowLendGroups, userProfile } = useFinancials();
+  const { transactions, borrowLendPersons, borrowLendGroups, userProfile, categories, groupBalancesFor, openPersonDetail } = useFinancials();
 
   const [search, setSearch] = useState('');
   const [selectedType, setSelectedType] = useState<string>('all');
@@ -55,6 +131,27 @@ export const TransactionsView: React.FC = () => {
       .sort((a, b) => a.name.localeCompare(b.name));
   }, [borrowLendPersons, borrowLendGroups]);
 
+  // P1-7: category options come from the real category store, in
+  // "Main • Sub" form — never a hardcoded legacy list.
+  const categoryOptions = useMemo(() => {
+    const opts: { value: string; label: string }[] = [];
+    for (const main of mainNames(categories)) {
+      const subs = subNames(categories, main);
+      if (subs.length === 0) opts.push({ value: main, label: main });
+      for (const sub of subs) opts.push({ value: `${main} • ${sub}`, label: `${main} • ${sub}` });
+    }
+    return opts;
+  }, [categories]);
+
+  const categoryMatches = (tx: Transaction, selected: string): boolean => {
+    if (selected === 'all') return true;
+    const [main, sub] = selected.split(' • ');
+    if (tx.category === selected) return true;
+    if (tx.mainCategory !== main) return false;
+    if (!sub) return true;
+    return tx.subCategory === sub || tx.customCategoryTitle === sub || tx.category === sub;
+  };
+
   const selectedPerson = useMemo(
     () => personOptions.find((p) => p.id === selectedPersonId) ?? null,
     [personOptions, selectedPersonId]
@@ -78,15 +175,20 @@ export const TransactionsView: React.FC = () => {
             createdAt: '',
             entries: [],
           };
+    const q = search.toLowerCase();
     return visibleTransactions.filter((tx) => {
+      // Search also covers the person/group label (P1-7).
+      const label = transactionContextLabel(tx, borrowLendPersons, borrowLendGroups) ?? '';
       const matchesSearch =
-        tx.title.toLowerCase().includes(search.toLowerCase()) ||
-        tx.category.toLowerCase().includes(search.toLowerCase()) ||
-        tx.notes?.toLowerCase().includes(search.toLowerCase()) ||
-        tx.tags?.some((t) => t.toLowerCase().includes(search.toLowerCase()));
+        !q ||
+        tx.title.toLowerCase().includes(q) ||
+        tx.category.toLowerCase().includes(q) ||
+        tx.notes?.toLowerCase().includes(q) ||
+        label.toLowerCase().includes(q) ||
+        tx.tags?.some((t) => t.toLowerCase().includes(q));
 
       const matchesType = selectedType === 'all' || tx.type === selectedType;
-      const matchesCategory = selectedCategory === 'all' || tx.category === selectedCategory;
+      const matchesCategory = categoryMatches(tx, selectedCategory);
       // Exact link rule (see src/lib/history.ts): relatedId /
       // linkedEntryId / linkedTransactionId / group membership. A
       // free-text title match does NOT count as a person link.
@@ -96,6 +198,31 @@ export const TransactionsView: React.FC = () => {
       return matchesSearch && matchesType && matchesCategory && matchesPerson;
     });
   }, [visibleTransactions, search, selectedType, selectedCategory, selectedPersonId, personById, selectedPerson, borrowLendGroups]);
+
+  // D24: when a person is selected, show their per-group share
+  // context (share/paid/balance per group) — never the full group
+  // total as if it were theirs.
+  const personGroupContext = useMemo(() => {
+    if (selectedPersonId === 'all') return [];
+    const rows: { groupName: string; share: number; paid: number; balance: number }[] = [];
+    for (const g of borrowLendGroups) {
+      if (!g.memberIds.includes(selectedPersonId)) continue;
+      const balances = groupBalancesFor(g);
+      const balance = balances.find((b) => b.personId === selectedPersonId)?.balance ?? 0;
+      let share = 0;
+      let paid = 0;
+      for (const x of g.expenses) {
+        for (const sp of x.splits) {
+          if (sp.personId === selectedPersonId) {
+            share += sp.amount;
+            paid += sp.paid;
+          }
+        }
+      }
+      rows.push({ groupName: g.name, share: Math.round(share * 100) / 100, paid: Math.round(paid * 100) / 100, balance: Math.round(balance * 100) / 100 });
+    }
+    return rows;
+  }, [selectedPersonId, borrowLendGroups, groupBalancesFor]);
 
   const contextById = useMemo(() => {
     const map = new Map<string, string>();
@@ -169,110 +296,90 @@ export const TransactionsView: React.FC = () => {
             className="w-full rounded-xl border border-zinc-800 bg-zinc-900 px-3 py-2.5 text-xs text-zinc-100 focus:border-emerald-500 focus:outline-none"
           >
             <option value="all">All Categories</option>
-            <option value="Food & Dining">Food & Dining</option>
-            <option value="Salary">Salary</option>
-            <option value="Shopping">Shopping</option>
-            <option value="Housing & Rent">Housing & Rent</option>
-            <option value="Transportation">Transportation</option>
-            <option value="Utilities">Utilities</option>
-            <option value="Healthcare">Healthcare</option>
-            <option value="Entertainment">Entertainment</option>
-            <option value="Freelance">Freelance</option>
-            <option value="Investments">Investments</option>
-            <option value="Other">Other</option>
+            {categoryOptions.map((o) => (
+              <option key={o.value} value={o.value}>{o.label}</option>
+            ))}
           </select>
         </div>
 
-        {/* Person Filter (v4.1) */}
-        <div className="flex min-w-0 items-center gap-2">
-          <Users className="h-4 w-4 text-zinc-500 shrink-0" />
-          <select
-            value={selectedPersonId}
-            onChange={(e) => setSelectedPersonId(e.target.value)}
-            aria-label="Filter by person"
-            className="w-full min-w-0 rounded-xl border border-zinc-800 bg-zinc-900 px-3 py-2.5 text-xs text-zinc-100 focus:border-emerald-500 focus:outline-none"
-          >
-            <option value="all">All people</option>
-            {personOptions.map((p) => (
-              <option key={p.id} value={p.id}>{p.name}</option>
-            ))}
-          </select>
+        {/* Person Filter: PersonPicker — includes "Add New Person" like every other picker. */}
+        <div className="min-w-0">
+          <PersonPicker
+            value={selectedPersonId === 'all' ? null : selectedPersonId}
+            label=""
+            allowNone
+            noneLabel="All people"
+            onChange={(id) => setSelectedPersonId(id ?? 'all')}
+          />
         </div>
       </div>
 
       {selectedPerson && (
-        <p className="text-xs font-semibold text-zinc-400" aria-live="polite">
-          Showing {filteredTransactions.length} record{filteredTransactions.length === 1 ? '' : 's'} for {selectedPerson.name}
-          {' '}— personal records and group records linked to them.
-          <button type="button" onClick={() => setSelectedPersonId('all')} className="ml-2 font-bold text-emerald-400">
-            Clear filter
-          </button>
-        </p>
+        <div className="text-xs font-semibold text-zinc-400" aria-live="polite">
+          <p>
+            Showing {filteredTransactions.length} record{filteredTransactions.length === 1 ? '' : 's'} for {selectedPerson.name}
+            {' '}— personal records and group records linked to them.
+            <button type="button" onClick={() => setSelectedPersonId('all')} className="ml-2 font-bold text-emerald-400">
+              Clear filter
+            </button>
+            {personById.has(selectedPersonId) && (
+              <button type="button" onClick={() => openPersonDetail(selectedPersonId)} className="ml-2 font-bold text-emerald-400">
+                View person detail
+              </button>
+            )}
+          </p>
+          {personGroupContext.map((r) => (
+            <p key={r.groupName} className="mt-1">
+              In {r.groupName}: share {userProfile.currencySymbol}{r.share.toLocaleString()} · paid {userProfile.currencySymbol}{r.paid.toLocaleString()} ·{' '}
+              {Math.abs(r.balance) < 0.005 ? 'settled' : r.balance > 0 ? `owes ${userProfile.currencySymbol}${r.balance.toLocaleString()}` : `is owed ${userProfile.currencySymbol}${Math.abs(r.balance).toLocaleString()}`}
+            </p>
+          ))}
+        </div>
       )}
 
       {/* Transactions List */}
       <div className="rounded-[2rem] bg-[#131316] border border-zinc-800 overflow-hidden shadow-xl p-2">
         {filteredTransactions.length === 0 ? (
-          <div className="p-12 text-center text-zinc-500 text-xs">
-            No transactions found matching your filter criteria.
+          <div className="p-12 text-center">
+            <p className="text-xs text-zinc-500">
+              {search || selectedType !== 'all' || selectedCategory !== 'all' || selectedPersonId !== 'all'
+                ? 'No records match these filters. Try widening the search, or clear the filters to see everything.'
+                : 'No transactions yet. Add your first record to start tracking.'}
+            </p>
+            <div className="mt-4 flex justify-center gap-2">
+              {(search || selectedType !== 'all' || selectedCategory !== 'all' || selectedPersonId !== 'all') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearch('');
+                    setSelectedType('all');
+                    setSelectedCategory('all');
+                    setSelectedPersonId('all');
+                  }}
+                  className="rounded-xl bg-zinc-800 px-4 py-2.5 text-xs font-bold text-white"
+                >
+                  Clear filters
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setIsAddModalOpen(true)}
+                className="rounded-xl bg-emerald-500 px-4 py-2.5 text-xs font-bold text-black"
+              >
+                Add Record
+              </button>
+            </div>
           </div>
         ) : (
           <div className="divide-y divide-zinc-800/80">
             {filteredTransactions.map((tx) => (
-              <button
-                type="button"
+              <TransactionRow
                 key={tx.id}
-                onClick={() => setDetailTx(tx)}
-                className="flex w-full items-center justify-between gap-3 p-4 hover:bg-zinc-900/60 rounded-2xl transition-all text-left"
-              >
-                <div className="flex min-w-0 flex-1 items-center gap-3.5">
-                  <div
-                    className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl text-xs font-bold ${
-                      tx.type === 'income'
-                        ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20'
-                        : tx.type === 'expense'
-                        ? 'bg-rose-500/10 text-rose-400 border border-rose-500/20'
-                        : tx.type === 'transfer'
-                        ? 'bg-violet-500/10 text-violet-400 border border-violet-500/20'
-                        : 'bg-indigo-500/10 text-indigo-400 border border-indigo-500/20'
-                    }`}
-                  >
-                    {tx.type === 'income' ? (
-                      <ArrowUpRight className="h-5 w-5" />
-                    ) : tx.type === 'expense' ? (
-                      <ArrowDownRight className="h-5 w-5" />
-                    ) : tx.type === 'transfer' ? (
-                      <ArrowLeftRight className="h-5 w-5" />
-                    ) : (
-                      <Users className="h-5 w-5" />
-                    )}
-                  </div>
-
-                  <div className="min-w-0 flex-1">
-                    <h4 className="truncate text-sm font-semibold text-white" title={tx.title}>{tx.title}</h4>
-                    <p className="mp-clamp-2 mt-0.5 break-words text-[11px] text-zinc-500">
-                      {contextById.get(tx.id) ? `${contextById.get(tx.id)} · ` : ''}
-                      {tx.paymentMethodDetail ?? tx.paymentMethod}{tx.type === 'transfer' ? ' · Transfer (not income/expense)' : ''}{tx.excludeFromTotals && tx.type !== 'transfer' ? ' · Excluded from totals' : ''}
-                    </p>
-                  </div>
-                </div>
-
-                <span
-                  className={`mp-num shrink-0 text-base font-semibold ${
-                    tx.type === 'income'
-                      ? 'text-emerald-400'
-                      : tx.type === 'expense'
-                      ? 'text-rose-400'
-                      : tx.type === 'transfer'
-                      ? 'text-violet-400'
-                      : 'text-indigo-400'
-                  }`}
-                >
-                  {tx.type === 'transfer' ? '⇄' : tx.type === 'income' ? '+' : '-'}
-                  {userProfile.currencySymbol}
-                  {tx.amount.toLocaleString(undefined, { minimumFractionDigits: 2 })}
-                </span>
-              </button>
+                tx={tx}
+                contextLabel={contextById.get(tx.id)}
+                currencySymbol={userProfile.currencySymbol}
+                onOpen={setDetailTx}
+              />
             ))}
           </div>
         )}

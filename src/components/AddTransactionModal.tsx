@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { PersonPicker } from './PersonPicker';
 import { useFinancials } from '../state/FinancialContext';
 import { Transaction, TransactionType, MainCategory } from '../types';
 import { compressImageFile } from '../lib/image';
@@ -71,6 +72,9 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
   const [methodDetail, setMethodDetail] = useState<string>(initialTx?.paymentMethodDetail ?? '');
   const [toAccountId, setToAccountId] = useState<string>(initialTx?.toAccountId ?? '');
   const [personName, setPersonName] = useState('');
+  // History person field (v4.2): the same global registry picker used
+  // everywhere — pick existing or Add New Person on the spot.
+  const [txPersonId, setTxPersonId] = useState<string | null>(initialTx?.personId ?? null);
   // v4.1: BOTH flags default ON. A pre-existing record keeps its wallet
   // behaviour: wallet-affected when it has a wallet link (or an explicit
   // affectsWallet flag), ledger-only otherwise.
@@ -173,7 +177,7 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
         return;
       }
       if (editing && initialTx) {
-        updateTransaction({
+        const upd = updateTransaction({
           ...initialTx,
           title: title.trim() || `Transfer: ${selectedWallet?.name ?? ''} → ${accounts.find((a) => a.id === toAccountId)?.name ?? ''}`,
           amount: numAmount,
@@ -186,6 +190,10 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
           includeInHistory,
           notes,
         });
+        if (!upd.ok) {
+          setError(upd.message);
+          return;
+        }
         onClose();
         return;
       }
@@ -204,7 +212,7 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
         // (where the wallet reversal is handled). Here we only allow a
         // plain record edit via updateTransaction for unlinked records.
         if (initialTx && !initialTx.linkedEntryId) {
-          updateTransaction({
+          const upd = updateTransaction({
             ...initialTx,
             title: title.trim() || initialTx.title,
             amount: numAmount,
@@ -222,6 +230,10 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
             notes,
             tags: tags.split(',').map((t) => t.trim()).filter(Boolean),
           });
+          if (!upd.ok) {
+            setError(upd.message);
+            return;
+          }
           onClose();
           return;
         }
@@ -229,11 +241,12 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
         return;
       }
       const pName = personName.trim() || title.trim();
-      if (!pName) {
-        setError("Enter the person's name (or a title).");
+      if (!pName && !txPersonId) {
+        setError("Pick a person (or add a new one).");
         return;
       }
       const res = addPersonEntry({
+        personId: txPersonId ?? undefined,
         personName: pName,
         kind: type === 'borrow' ? 'borrowed' : 'lent',
         amount: numAmount,
@@ -273,6 +286,8 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
       // delta (and reverses the old one on edit). Wallet ON with no
       // wallet picked also links nothing — same as before.
       accountId: affectsWallet ? accountId || undefined : undefined,
+      affectsWallet,
+      personId: txPersonId ?? undefined,
       includeInHistory,
       baseAmount: Number.isFinite(parsedBase) && parsedBase > 0 ? parsedBase : undefined,
       taxFeeAmount: Number.isFinite(parsedTax) && parsedTax > 0 ? parsedTax : undefined,
@@ -281,9 +296,17 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
       tags: tags.split(',').map((t) => t.trim()).filter(Boolean),
     };
     if (editing && initialTx) {
-      updateTransaction({ ...initialTx, ...base });
+      const upd = updateTransaction({ ...initialTx, ...base });
+      if (!upd.ok) {
+        setError(upd.message);
+        return;
+      }
     } else {
-      addTransaction(base);
+      const res = addTransaction(base);
+      if (!res.ok) {
+        setError(res.message);
+        return;
+      }
     }
     onClose();
   };
@@ -428,23 +451,29 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
 
           {(type === 'borrow' || type === 'lend') && (
             <div>
-              <label className="text-xs font-medium text-zinc-500 block mb-1">Person Name ({type === 'borrow' ? 'Lender' : 'Borrower'})</label>
-              <input autoCapitalize="sentences" spellCheck={true} inputMode="text" enterKeyHint="next"
-                type="text"
-                value={personName}
-                onChange={(e) => setPersonName(e.target.value)}
-                placeholder="e.g. Abdullah"
-                list="atm-persons"
-                className={`w-full rounded-xl border px-3.5 py-2 text-sm focus:border-emerald-500 focus:outline-none ${
-                  isDark ? 'border-zinc-800 bg-zinc-900 text-zinc-100 placeholder-zinc-600' : 'border-zinc-200 bg-zinc-50 text-zinc-900 placeholder-zinc-400'
-                }`}
+              <PersonPicker
+                value={txPersonId}
+                label={`Person (${type === 'borrow' ? 'Lender' : 'Borrower'})`}
+                onChange={(id, person) => {
+                  setTxPersonId(id);
+                  setPersonName(person?.name ?? '');
+                }}
               />
-              <datalist id="atm-persons">
-                {borrowLendPersons.map((p) => (
-                  <option key={p.id} value={p.name} />
-                ))}
-              </datalist>
               <p className="mt-1 text-[11px] text-zinc-500">One person, one timeline — a settled person reopens with the next entry.</p>
+            </div>
+          )}
+
+          {(type === 'income' || type === 'expense') && (
+            <div>
+              <PersonPicker
+                value={txPersonId}
+                label="Person (optional)"
+                allowNone
+                noneLabel="No person"
+                placeholder="No person"
+                onChange={(id) => setTxPersonId(id)}
+              />
+              <p className="mt-1 text-[11px] text-zinc-500">Optional — links this record to a person for the History person filter and person detail.</p>
             </div>
           )}
 

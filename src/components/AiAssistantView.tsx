@@ -47,6 +47,7 @@ export const AiAssistantView: React.FC = () => {
     isAiThinking,
     requestAiAnalysis,
     aiInsight,
+    aiInsightError,
     netWorth,
     monthlyIncome,
     monthlyExpense,
@@ -90,7 +91,7 @@ export const AiAssistantView: React.FC = () => {
   );
 
   return (
-    <div className="flex flex-col gap-4 pb-28">
+    <div className="flex flex-col gap-4">
       {/* Header + live figures */}
       <section className="mp-card p-5">
         <div className="flex items-center gap-3">
@@ -171,6 +172,11 @@ export const AiAssistantView: React.FC = () => {
           </div>
         </div>
 
+        {aiInsightError && (
+          <p className="mb-3 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs leading-relaxed text-amber-500" role="alert">
+            Live analysis failed: {aiInsightError} Showing the offline read below instead — it uses only your on-device records.
+          </p>
+        )}
         {!aiInsight || typeof aiInsight === 'string' ? (
           <p className="whitespace-pre-wrap text-xs leading-relaxed mp-text-2">
             {aiInsight || 'Tap refresh for a read on your spending pattern.'}
