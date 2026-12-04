@@ -3,7 +3,6 @@ on:
   workflow_dispatch:
 permissions:
   contents: write
-  workflows: write
 jobs:
   extract:
     runs-on: ubuntu-latest
@@ -16,6 +15,8 @@ jobs:
           ZIP=$(ls *.zip | head -n 1)
           echo "ZIP=$ZIP"
           cp .github/workflows/publish-release.yml /tmp/publish-release.yml
+          cp .github/workflows/build-apk.yml /tmp/build-apk.yml
+          cp .github/workflows/extract-upload.yml /tmp/extract-upload.yml
           mkdir -p /tmp/extracted
           unzip -o "$ZIP" -d /tmp/extracted
           find /tmp/extracted -maxdepth 2 | head -n 100
@@ -26,17 +27,22 @@ jobs:
           echo "SRC=$SRC"
           test -f "$SRC/package.json"
           grep '"version"' "$SRC/package.json"
+          echo "Diff of zip build-apk.yml vs current build-apk.yml (log only):"
+          diff -u /tmp/build-apk.yml "$SRC/.github/workflows/build-apk.yml" || true
           find . -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
           cp -a "$SRC"/. .
           rm -rf __MACOSX
           mkdir -p .github/workflows
           cp /tmp/publish-release.yml .github/workflows/publish-release.yml
+          cp /tmp/build-apk.yml .github/workflows/build-apk.yml
+          cp /tmp/extract-upload.yml .github/workflows/extract-upload.yml
           test -f src/lib/backupCrypto.ts
           test -f src/lib/version.ts
           grep -n 41000 .github/workflows/build-apk.yml
           grep -n '4.1.0' .github/workflows/build-apk.yml
-          ls -la
           git status --short
+          echo "Workflow changes in this commit (must be empty):"
+          git diff --name-only -- .github/workflows || true
           git add -A
           git config user.name "mhamzax911"
           git config user.email "291140315+mhamzax911@users.noreply.github.com"
