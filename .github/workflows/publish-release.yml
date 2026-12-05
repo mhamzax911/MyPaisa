@@ -1,4 +1,4 @@
-name: Publish Release v4.2.0
+name: Publish Release v4.3.0
 on:
   workflow_dispatch:
 permissions:
@@ -11,28 +11,28 @@ jobs:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@v4
-      - name: Download APK artifact from build run 47427964650
+      - name: Download APK artifact from build run 47503956189
         uses: actions/download-artifact@v4
         with:
           name: My Paisa-debug-apk
-          run-id: 47427964650
+          run-id: 47503956189
           github-token: ${{ secrets.GITHUB_TOKEN }}
           path: artifact
       - name: List artifact and write release notes
         run: |
           ls -lh artifact
           cat > notes.md <<'EOF'
-          MyPaisa v4.2.0
+          MyPaisa v4.3.0
 
-          - A-Z audit + group amount-typing fix
-          - Restore hardening: gzip fallback, diagnostics, loosened picker
-          - Unique person registry + Add New Person everywhere + person detail/export + person-aware AI summary
-          - Group settlement/daily/share fixes
-          - Wallet-sign fix
+          - History blank-screen crash fix: tapping a record no longer blanks the app, plus an error boundary safety net
+          - Group expense redesign for daily mess/food records: members present that day, equal split among present OR custom per-person amounts with auto total
+          - Amounts accumulate as owed; payment is recorded separately at month-end/15 days, with owed/paid/pending per person and payment history
+          - Per-person and full-group share statements
+          - Start-new-month archives the old group read-only and starts a fresh group with the same members
           - Drive sync restored (Settings Client ID field + native sign-in)
           - UI/layout professional polish
 
-          Version 4.2.0, versionCode 42000. Same appId: com.sihfz.mypaisa.
+          Version 4.3.0, versionCode 43000. Same appId: com.sihfz.mypaisa.
 
           Debug APK: install by allowing unknown sources.
 
@@ -41,9 +41,9 @@ jobs:
           Gboard/hardware-back/live-API behaviour is still not phone-tested.
           EOF
           cat notes.md
-      - name: Create Release v4.2.0
+      - name: Create Release v4.3.0
         run: |
           APK=$(ls artifact/*.apk | head -n 1)
           echo "APK=$APK"
           ls -lh "$APK"
-          gh release create v4.2.0 --title "MyPaisa v4.2.0" --target main --notes-file notes.md "$APK"
+          gh release create v4.3.0 --title "MyPaisa v4.3.0" --target main --notes-file notes.md "$APK"
