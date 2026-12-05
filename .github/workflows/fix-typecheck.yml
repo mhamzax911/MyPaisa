@@ -1,0 +1,37 @@
+name: Fix Typecheck v4.3.1
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  fix:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fix APP_VERSION comparisons
+        run: |
+          set -e
+          grep -rn "APP_VERSION" scripts/verify-v41-features.ts scripts/verify-v42-audit.ts || true
+          sed -i "s/APP_VERSION ===/(APP_VERSION as string) ===/g" scripts/verify-v41-features.ts scripts/verify-v42-audit.ts
+          sed -i "s/APP_VERSION !==/(APP_VERSION as string) !==/g" scripts/verify-v41-features.ts scripts/verify-v42-audit.ts
+          grep -rn "APP_VERSION" scripts/verify-v41-features.ts scripts/verify-v42-audit.ts
+          git diff -- scripts/
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - name: Verify typecheck
+        run: |
+          npm ci || npm install
+          npm run typecheck
+      - name: Commit fix
+        run: |
+          set -e
+          rm .github/workflows/fix-typecheck.yml
+          git config user.name "mhamzax911"
+          git config user.email "mhamzax911@users.noreply.github.com"
+          git add -A
+          git status --short
+          git commit -m "Fix typecheck for v4.3.1 version audit scripts"
+          git push
