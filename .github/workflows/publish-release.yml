@@ -1,4 +1,4 @@
-name: Publish Release v4.3.0
+name: Publish Release v4.3.1
 on:
   workflow_dispatch:
 permissions:
@@ -11,39 +11,49 @@ jobs:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@v4
-      - name: Download APK artifact from build run 47503956189
+      - name: Download release APK artifact from build run BUILD_RUN_ID_PLACEHOLDER
         uses: actions/download-artifact@v4
         with:
-          name: My Paisa-debug-apk
-          run-id: 47503956189
+          name: My Paisa-release
+          run-id: BUILD_RUN_ID_PLACEHOLDER
           github-token: ${{ secrets.GITHUB_TOKEN }}
           path: artifact
       - name: List artifact and write release notes
         run: |
           ls -lh artifact
           cat > notes.md <<'EOF'
-          MyPaisa v4.3.0
+          MyPaisa v4.3.1
 
+          - Stable private signing fix: this build is signed with one permanent private key, so future updates will install over this build without uninstalling. This is the LAST build that needs uninstall + restore.
+          - The v4.3.0 crash fix + group redesign (already in v4.3.0):
           - History blank-screen crash fix: tapping a record no longer blanks the app, plus an error boundary safety net
           - Group expense redesign for daily mess/food records: members present that day, equal split among present OR custom per-person amounts with auto total
-          - Amounts accumulate as owed; payment is recorded separately at month-end/15 days, with owed/paid/pending per person and payment history
+          - Amounts accumulate as owed: payment is recorded separately at month-end: days, with unpaid/paid/pending per person and payment history
           - Per-person and full-group share statements
           - Start-new-month archives the old group read-only and starts a fresh group with the same members
           - Drive sync restored (Settings Client ID field + native sign-in)
           - UI/layout professional polish
 
-          Version 4.3.0, versionCode 43000. Same appId: com.sihfz.mypaisa.
+          Version 4.3.1, versionCode 43100. Same appId: com.sihfz.mypaisa.
 
-          Debug APK: install by allowing unknown sources.
+          Signed release APK: install by allowing unknown sources.
 
-          SAFETY WARNING: Keep the My_Paisa_Backup.bin backup file on the phone and take a fresh backup export from inside the old app FIRST, before installing this APK. The signing-key match to the installed app is still unverified, and if Android refuses the update, uninstall and restore in-app from the backup file.
+          Signing certificate SHA-1: AF:DC:92:87:8E:DE:60:03:42:D5:EC:F1:1C:A9:C8:7C:94:57:01:EA
+          Signing certificate SHA-256: 72:A9:AA:E2:B4:93:57:4B:07:6A:42:F3:00:F9:AD:12:57:7F:32:95:53:BF:27:1C:62:03:A6:2D:95:01:BF:8A
+          The SHA-1 is needed to register a new Android OAuth client for Drive sync later.
+
+          SAFETY WARNING: Keep the My_Paisa_Backup.bin backup file on the phone and take a fresh backup export from inside the old app FIRST before installing this APK. This build uses a NEW signing key, so Android will refuse to update over the old install: uninstall the old app, install this APK, then restore in-app from the backup file. After this one reinstall, later updates will install directly over it.
 
           Gboard/hardware-back/live-API behaviour is still not phone-tested.
           EOF
           cat notes.md
-      - name: Create Release v4.3.0
+      - name: Create Release v4.3.1
         run: |
           APK=$(ls artifact/*.apk | head -n 1)
           echo "APK=$APK"
           ls -lh "$APK"
-          gh release create v4.3.0 --title "MyPaisa v4.3.0" --target main --notes-file notes.md "$APK"
+          sha256sum "$APK"
+          cp "$APK" My.Paisa-release-apk.apk
+          ls -lh My.Paisa-release-apk.apk
+          sha256sum My.Paisa-release-apk.apk
+          gh release create v4.3.1 --title "MyPaisa v4.3.1" --target main --notes-file notes.md "My.Paisa-release-apk.apk"
