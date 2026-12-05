@@ -28,6 +28,11 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({ 
   const { deleteTransaction, accounts, userProfile, isDark } = useFinancials();
   const [lightboxOpen, setLightboxOpen] = useState(false);
   const [shareMsg, setShareMsg] = useState('');
+  // v4.3 CRASH FIX: EVERY hook must run on EVERY render, before ANY
+  // early return. confirmDelete used to be declared AFTER
+  // `if (!transaction) return null`, so opening a record (null -> tx)
+  // added a hook mid-render and React threw, blanking the whole app.
+  const [confirmDelete, setConfirmDelete] = useState(false);
 
   // P2 hardware Back: the receipt lightbox (registered second, so it is
   // topmost) closes first; the next press closes this modal. The user
@@ -47,15 +52,21 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({ 
   const tone =
     tx.type === 'income' ? 'text-emerald-400' : tx.type === 'expense' ? 'text-rose-400' : tx.type === 'transfer' ? 'text-violet-400' : 'text-indigo-400';
   const walletName = (id?: string) => accounts.find((a) => a.id === id)?.name;
+  // Restored legacy records may miss optional fields (and, in a damaged
+  // file, amount/date). Coerce once so rendering can never throw.
+  const displayAmount = Number.isFinite(tx.amount) ? tx.amount : 0;
+  const displayDate = (() => {
+    const d = new Date(tx.date);
+    return Number.isNaN(d.getTime()) ? '—' : d.toLocaleDateString();
+  })();
 
-  const [confirmDelete, setConfirmDelete] = useState(false);
   const handleDelete = () => setConfirmDelete(true);
 
   const handleShare = async () => {
     const lines = [
       `${tx.title}`,
-      `Amount: ${userProfile.currencySymbol}${tx.amount.toLocaleString(undefined, { minimumFractionDigits: 2 })} (${tx.type})`,
-      `Date: ${new Date(tx.date).toLocaleDateString()}`,
+      `Amount: ${userProfile.currencySymbol}${displayAmount.toLocaleString(undefined, { minimumFractionDigits: 2 })} (${tx.type})`,
+      `Date: ${displayDate}`,
       `Category: ${tx.category}`,
       `Payment method: ${tx.paymentMethodDetail ?? tx.paymentMethod}`,
     ];
@@ -112,7 +123,7 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({ 
               <span className={`mp-num text-3xl font-extrabold ${tone}`}>
                 {tx.type === 'transfer' ? '⇄' : tx.type === 'income' ? '+' : '-'}
                 {userProfile.currencySymbol}
-                {tx.amount.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                {displayAmount.toLocaleString(undefined, { minimumFractionDigits: 2 })}
               </span>
               {(tx.baseAmount || tx.taxFeeAmount) && (
                 <p className="text-xs mp-text-3 mt-1">
@@ -134,7 +145,7 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({ 
                 <p className="flex items-center gap-1.5 text-[10px] font-bold uppercase mp-text-3">
                   <Calendar className="h-3 w-3" /> Date
                 </p>
-                <p className="mt-1 break-words text-sm font-semibold">{new Date(tx.date).toLocaleDateString()}</p>
+                <p className="mt-1 break-words text-sm font-semibold">{displayDate}</p>
               </div>
               <div className="mp-inset p-3 col-span-2">
                 <p className="flex items-center gap-1.5 text-[10px] font-bold uppercase mp-text-3">

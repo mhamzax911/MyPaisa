@@ -168,7 +168,7 @@ async function main(): Promise<void> {
   const diag = emptyDiagnostics('synthetic.bin', envelope);
   const filled = fillDiagnosticsFromParsed(diag, JSON.parse(SYNTHETIC_JSON), validated.ok ? validated.counts : []);
   const report = diagnosticsReport({ ...filled, decodeOutcome: 'ok', importResult: 'ok', restoredCount: 3, storageBackend: 'memory', storageDurable: false });
-  check('diagnostics report names the app version and file', report.includes('v4.2.0') && report.includes('synthetic.bin'));
+  check('diagnostics report names the app version and file', report.includes('v4.3.0') && report.includes('synthetic.bin'));
   check('diagnostics report contains no record content', !report.includes('Synthetic salary') && !report.includes('Synthetic Person'));
 
   // --- full import through the async path (in-memory storage) ---

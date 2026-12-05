@@ -87,9 +87,11 @@ export function repointPersonIds(
     expenses: g.expenses.map((x) => ({
       ...x,
       payerPersonId: map(x.payerPersonId),
+      presentMemberIds: x.presentMemberIds ? [...new Set(x.presentMemberIds.map(map))] : x.presentMemberIds,
       splits: x.splits.map((s) => ({ ...s, personId: map(s.personId) })),
     })),
     settlements: g.settlements?.map((s) => ({ ...s, fromPersonId: map(s.fromPersonId), toPersonId: map(s.toPersonId) })),
+    payments: g.payments?.map((p) => ({ ...p, personId: map(p.personId) })),
   }));
   const nextTx = transactions.map((t) => ({
     ...t,

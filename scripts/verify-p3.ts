@@ -281,7 +281,7 @@ async function main(): Promise<void> {
   console.log('P3 checks: dependency pin + v2 fixture export hygiene');
   const pkg = JSON.parse(readRoot('package.json')) as { dependencies?: Record<string, string>; version?: string };
   check('supabase-js pinned to 2.120.0', pkg.dependencies?.['@supabase/supabase-js'] === '2.120.0');
-  check('package version is 4.2.0', pkg.version === '4.2.0');
+  check('package version is 4.3.0', pkg.version === '4.3.0');
 
   const fixture = readFileSync(join(rootDir, 'scripts/fixtures/v2-backup.json'), 'utf8');
   const engine = StorageEngine.getInstance();

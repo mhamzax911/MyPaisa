@@ -19,6 +19,7 @@ import {
   BorrowLendPersonEntry,
   BorrowLendGroup,
   GroupExpense,
+  GroupPayment,
   GroupSettlement,
   CategoryDefinition,
   UserProfile,
@@ -59,7 +60,8 @@ import {
   validateGroupSplits,
   validateTransfer,
 } from '../lib/money';
-import { normalizeGroups } from '../lib/groups';
+import { normalizeGroups, isGroupArchived } from '../lib/groups';
+import { buildGroupPayment, buildNextMonthGroup, groupPendingBalances, suggestNewMonthName } from '../lib/groupLedger';
 import {
   aggregatePersonRecords,
   createOrSelectPerson,
@@ -398,7 +400,14 @@ interface FinancialContextType {
   /** Record a settlement payment (D11): wallet-neutral, history-visible, applied in balances, excluded from expense totals. Returns a warning when the payment exceeds the payer's balance. */
   recordGroupSettlement: (groupId: string, input: { fromPersonId: string; toPersonId: string; amount: number; date?: string; notes?: string; includeInHistory?: boolean }) => { ok: boolean; message: string; settlementId?: string };
   deleteGroupSettlement: (groupId: string, settlementId: string) => void;
-  /** Per-person balances for a group (ALL expenses + settlements applied). Positive = owes money to the group. */
+  /** v4.3 pot payment: one member pays into the group pot (month-end / 15-day). Wallet-neutral, reduces only that member's pending; overpayment shows as credit. */
+  recordGroupPayment: (groupId: string, input: { personId: string; amount: number; date?: string; method?: string; notes?: string; includeInHistory?: boolean }) => { ok: boolean; message: string; paymentId?: string };
+  updateGroupPayment: (groupId: string, paymentId: string, patch: { personId?: string; amount?: number; date?: string; method?: string; notes?: string }) => { ok: boolean; message: string };
+  deleteGroupPayment: (groupId: string, paymentId: string) => void;
+  /** v4.3 month cycle: archive this group (read-only, totals frozen) and create a new group with the same members. `name`/`memberIds` may be edited by the caller; defaults are the suggested next-month name + current members. */
+  closeGroupForNewMonth: (groupId: string, input?: { name?: string; memberIds?: string[] }) => { ok: boolean; message: string; newGroupId?: string; newName?: string };
+  suggestNewMonthNameFor: (groupId: string) => string;
+  /** Per-person balances for a group (ALL expenses + settlements + pot payments applied). Positive = pending/owes; negative = credit. */
   groupBalancesFor: (group: BorrowLendGroup) => { personId: string; balance: number }[];
   /** Payment-minimal who-pays-whom for a group, after recorded settlements are applied (D16). */
   groupSettlementsFor: (group: BorrowLendGroup) => { fromId: string; toId: string; amount: number }[];
@@ -2845,7 +2854,7 @@ export const FinancialProvider: React.FC<{ children: ReactNode }> = ({ children 
     }
     lastGroupCreateRef.current = { key: guardKey, at: Date.now() };
     const groupId = uid('grp');
-    const group: BorrowLendGroup = { id: groupId, name: clean, memberIds, expenses: [], settlements: [], createdAt: new Date().toISOString() };
+    const group: BorrowLendGroup = { id: groupId, name: clean, memberIds, expenses: [], settlements: [], status: 'active', createdAt: new Date().toISOString() };
     setBorrowLendGroups((prev) => [group, ...prev]);
     return { ok: true, message: 'Group created.', groupId };
   };
@@ -2853,6 +2862,7 @@ export const FinancialProvider: React.FC<{ children: ReactNode }> = ({ children 
   const renameGroup = (groupId: string, name: string): { ok: boolean; message: string } => {
     const group = borrowLendGroups.find((g) => g.id === groupId);
     if (!group) return { ok: false, message: 'Group not found.' };
+    if (isGroupArchived(group)) return { ok: false, message: 'This group is archived (read-only). Start a new month to use a new name.' };
     const clean = normalizeGroupName(name);
     if (!clean) return { ok: false, message: 'Enter a group name.' };
     if (clean.length > 60) return { ok: false, message: 'Group names are limited to 60 characters.' };
@@ -2894,6 +2904,7 @@ export const FinancialProvider: React.FC<{ children: ReactNode }> = ({ children 
     const personId = personIdArg ?? resolvePersonId(clean);
     const group = borrowLendGroups.find((g) => g.id === groupId);
     if (!group) return { ok: false, message: 'Group not found.' };
+    if (isGroupArchived(group)) return { ok: false, message: 'This group is archived (read-only).' };
     if (group.memberIds.includes(personId)) return { ok: false, message: 'That person is already a member.' };
     setBorrowLendGroups((prev) =>
       prev.map((g) =>
@@ -2906,20 +2917,10 @@ export const FinancialProvider: React.FC<{ children: ReactNode }> = ({ children 
   };
 
   const groupBalancesFor = (group: BorrowLendGroup): { personId: string; balance: number }[] => {
-    // D3: balances use ALL expenses (hidden-record contract) and apply
-    // recorded settlements. Positive = owes money to the group.
-    const byId = new Map<string, number>();
-    for (const id of group.memberIds) byId.set(id, 0);
-    for (const x of group.expenses) {
-      for (const s of x.splits) {
-        byId.set(s.personId, round2((byId.get(s.personId) ?? 0) + s.amount - s.paid));
-      }
-    }
-    const applied = applySettlementsToBalances(
-      [...byId.entries()].map(([personId, balance]) => ({ personId, balance })),
-      group.settlements ?? []
-    );
-    return applied;
+    // v4.3: balances ARE the pending ledger — ALL expenses (hidden-record
+    // contract), settlements AND pot payments applied. Positive = pending
+    // (owes), negative = credit (paid extra). See lib/groupLedger.ts.
+    return groupPendingBalances(group);
   };
 
   /** Payment-minimal who-pays-whom for a group (D16), after settlements. */
@@ -2936,6 +2937,7 @@ export const FinancialProvider: React.FC<{ children: ReactNode }> = ({ children 
   ): { ok: boolean; message: string; settlementId?: string } => {
     const group = borrowLendGroups.find((g) => g.id === groupId);
     if (!group) return { ok: false, message: 'Group not found.' };
+    if (isGroupArchived(group)) return { ok: false, message: 'This group is archived (read-only). Start a new month to record payments.' };
     if (!group.memberIds.includes(input.fromPersonId) || !group.memberIds.includes(input.toPersonId)) {
       return { ok: false, message: 'Both people must be group members.' };
     }
@@ -2964,14 +2966,104 @@ export const FinancialProvider: React.FC<{ children: ReactNode }> = ({ children 
   };
 
   const deleteGroupSettlement = (groupId: string, settlementId: string) => {
+    if (isGroupArchived(borrowLendGroups.find((g) => g.id === groupId) ?? ({} as BorrowLendGroup))) return;
     setBorrowLendGroups((prev) =>
       prev.map((g) => (g.id === groupId ? { ...g, settlements: (g.settlements ?? []).filter((st) => st.id !== settlementId) } : g))
     );
   };
 
+  /* v4.3 pot payments + month cycle (see lib/groupLedger.ts for the pure logic). */
+  const recordGroupPayment = (
+    groupId: string,
+    input: { personId: string; amount: number; date?: string; method?: string; notes?: string; includeInHistory?: boolean }
+  ): { ok: boolean; message: string; paymentId?: string } => {
+    const group = borrowLendGroups.find((g) => g.id === groupId);
+    if (!group) return { ok: false, message: 'Group not found.' };
+    const built = buildGroupPayment({ group, ...input });
+    if (!built.ok) return { ok: false, message: built.message };
+    setBorrowLendGroups((prev) =>
+      prev.map((g) => (g.id === groupId ? { ...g, payments: [...(g.payments ?? []), built.payment] } : g))
+    );
+    return { ok: true, message: `Payment recorded.${built.warning ?? ''}`, paymentId: built.payment.id };
+  };
+
+  const updateGroupPayment = (
+    groupId: string,
+    paymentId: string,
+    patch: { personId?: string; amount?: number; date?: string; method?: string; notes?: string }
+  ): { ok: boolean; message: string } => {
+    const group = borrowLendGroups.find((g) => g.id === groupId);
+    const payment = group?.payments?.find((p) => p.id === paymentId);
+    if (!group || !payment) return { ok: false, message: 'Payment not found.' };
+    if (isGroupArchived(group)) return { ok: false, message: 'This group is archived (read-only).' };
+    const memberIds = new Set([...group.memberIds, ...(group.removedMemberIds ?? [])]);
+    const personId = patch.personId ?? payment.personId;
+    if (!memberIds.has(personId)) return { ok: false, message: 'The person who paid must be a group member.' };
+    const amount = patch.amount !== undefined ? round2(patch.amount) : payment.amount;
+    if (!Number.isFinite(amount) || amount <= 0) return { ok: false, message: 'Enter an amount greater than zero.' };
+    const date = patch.date ? new Date(patch.date) : new Date(payment.date);
+    if (Number.isNaN(date.getTime())) return { ok: false, message: 'Pick a valid date.' };
+    setBorrowLendGroups((prev) =>
+      prev.map((g) =>
+        g.id === groupId
+          ? {
+              ...g,
+              payments: (g.payments ?? []).map((p) =>
+                p.id === paymentId
+                  ? {
+                      ...p,
+                      personId,
+                      amount,
+                      date: date.toISOString(),
+                      method: patch.method !== undefined ? patch.method.trim().slice(0, 40) || undefined : p.method,
+                      notes: patch.notes !== undefined ? patch.notes.trim() || undefined : p.notes,
+                    }
+                  : p
+              ),
+            }
+          : g
+      )
+    );
+    return { ok: true, message: 'Payment updated. Totals recomputed.' };
+  };
+
+  const deleteGroupPayment = (groupId: string, paymentId: string) => {
+    if (isGroupArchived(borrowLendGroups.find((g) => g.id === groupId) ?? ({} as BorrowLendGroup))) return;
+    setBorrowLendGroups((prev) =>
+      prev.map((g) => (g.id === groupId ? { ...g, payments: (g.payments ?? []).filter((p) => p.id !== paymentId) } : g))
+    );
+  };
+
+  const suggestNewMonthNameFor = (groupId: string): string => {
+    const group = borrowLendGroups.find((g) => g.id === groupId);
+    return group ? suggestNewMonthName(group.name) : '';
+  };
+
+  const closeGroupForNewMonth = (
+    groupId: string,
+    input?: { name?: string; memberIds?: string[] }
+  ): { ok: boolean; message: string; newGroupId?: string; newName?: string } => {
+    const group = borrowLendGroups.find((g) => g.id === groupId);
+    if (!group) return { ok: false, message: 'Group not found.' };
+    let name = input?.name?.trim() ? input.name.trim().replace(/\s+/g, ' ') : suggestNewMonthName(group.name);
+    // Group names must stay unique: if the suggested name is taken (e.g. the
+    // month was closed twice), append a counter instead of failing.
+    const taken = new Set(borrowLendGroups.filter((g) => g.id !== groupId).map((g) => g.name.trim().toLowerCase()));
+    if (taken.has(name.toLowerCase())) {
+      let n = 2;
+      while (taken.has(`${name} (${n})`.toLowerCase())) n++;
+      name = `${name} (${n})`;
+    }
+    const built = buildNextMonthGroup(group, name, input?.memberIds ?? group.memberIds);
+    if (!built.ok) return { ok: false, message: built.message };
+    setBorrowLendGroups((prev) => [built.next, ...prev.map((g) => (g.id === groupId ? built.archived : g))]);
+    return { ok: true, message: `New month started: "${built.next.name}". The old group is archived and unchanged.`, newGroupId: built.next.id, newName: built.next.name };
+  };
+
   const removeGroupMember = (groupId: string, personId: string): { ok: boolean; message: string } => {
     const group = borrowLendGroups.find((g) => g.id === groupId);
     if (!group) return { ok: false, message: 'Group not found.' };
+    if (isGroupArchived(group)) return { ok: false, message: 'This group is archived (read-only).' };
     const balance = groupBalancesFor(group).find((b) => b.personId === personId)?.balance ?? 0;
     if (Math.abs(balance) >= MONEY_EPSILON) {
       return {
@@ -3008,6 +3100,7 @@ export const FinancialProvider: React.FC<{ children: ReactNode }> = ({ children 
   }): { ok: boolean; message: string; expenseId?: string; warning?: string } => {
     const group = borrowLendGroups.find((g) => g.id === input.groupId);
     if (!group) return { ok: false, message: 'Group not found.' };
+    if (isGroupArchived(group)) return { ok: false, message: 'This group is archived (read-only). Start a new month to add records.' };
     const total = round2(input.totalAmount);
     if (!Number.isFinite(total) || total <= 0) return { ok: false, message: 'Enter an amount greater than zero.' };
     if (!input.description.trim()) return { ok: false, message: 'Enter a description.' };
@@ -3091,6 +3184,7 @@ export const FinancialProvider: React.FC<{ children: ReactNode }> = ({ children 
     const group = borrowLendGroups.find((g) => g.id === groupId);
     const expense = group?.expenses.find((x) => x.id === expenseId);
     if (!group || !expense) return { ok: false, message: 'Expense not found.' };
+    if (isGroupArchived(group)) return { ok: false, message: 'This group is archived (read-only).' };
     const total = patch.totalAmount !== undefined ? round2(patch.totalAmount) : expense.totalAmount;
     if (!Number.isFinite(total) || total <= 0) return { ok: false, message: 'Enter an amount greater than zero.' };
     const splits = (patch.splits ?? expense.splits).map((s) => ({ personId: s.personId, amount: round2(s.amount), paid: round2(s.paid) }));
@@ -3212,6 +3306,7 @@ export const FinancialProvider: React.FC<{ children: ReactNode }> = ({ children 
     const group = borrowLendGroups.find((g) => g.id === groupId);
     const expense = group?.expenses.find((x) => x.id === expenseId);
     if (!group || !expense) return;
+    if (isGroupArchived(group)) return;
     if (expense.walletDelta && expense.walletId) {
       applyDeltas([{ accountId: expense.walletId, signedAmount: -expense.walletDelta }]);
     }
@@ -3900,6 +3995,11 @@ Rules:
         groupSettlementsFor,
         recordGroupSettlement,
         deleteGroupSettlement,
+        recordGroupPayment,
+        updateGroupPayment,
+        deleteGroupPayment,
+        closeGroupForNewMonth,
+        suggestNewMonthNameFor,
         addGroupExpense,
         updateGroupExpense,
         deleteGroupExpense,

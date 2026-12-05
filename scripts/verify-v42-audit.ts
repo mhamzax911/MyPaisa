@@ -113,10 +113,10 @@ function main(): void {
   ]).persons.length === 1);
   auto('P2 custom provider URL must be https', validateCustomBaseUrl('http://example.com/v1') !== null && validateCustomBaseUrl('https://example.com/v1') === null);
   auto('P2 classifyAiError honours a numeric status on the error object', classifyAiError(Object.assign(new Error('x'), { status: 429 })).kind === 'quota');
-  auto('Version is 4.2.0 in the single VERSION constant', APP_VERSION === '4.2.0');
-  auto('Workflow pins versionCode 42000 / versionName 4.2.0', (() => {
+  auto('Version is 4.3.0 in the single VERSION constant', APP_VERSION === '4.3.0');
+  auto('Workflow pins versionCode 43000 / versionName 4.3.0', (() => {
     const wf = src('.github/workflows/build-apk.yml');
-    return wf.includes('42000') && wf.includes('4.2.0') && wf.includes('21');
+    return wf.includes('43000') && wf.includes('4.3.0') && wf.includes('21');
   })());
   doc('P1-1/2', 'light-mode contrast, /95 remap, zinc-500, indigo remap', 'visual — needs rendered screenshots on a phone; tokens changed in src/index.css');
   doc('P1-3/4/5/6', 'xs breakpoint, per-person row squeeze, 4-stat cards, 360px split rows', 'visual layout — needs a 360px render');

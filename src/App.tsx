@@ -22,6 +22,7 @@ import { QuickLogModal } from './components/QuickLogModal';
 import { PendingReviewModal } from './components/PendingReviewModal';
 import { SplashScreen } from './components/SplashScreen';
 import { PinLockScreen } from './components/PinLockScreen';
+import { ErrorBoundary } from './components/ErrorBoundary';
 
 const MainContent: React.FC = () => {
   const {
@@ -155,15 +156,20 @@ const MainContent: React.FC = () => {
         <Navigation />
 
         <main className="mp-shell flex-1 py-4 pb-28 transition-all md:py-6 md:pb-10">
-          {renderActiveTab()}
+          {/* v4.3: a render error in one tab shows the friendly screen
+              with a working Go back instead of a blank app. */}
+          <ErrorBoundary>{renderActiveTab()}</ErrorBoundary>
         </main>
       </div>
 
-      {/* Global Modals */}
-      <AuthModal />
-      <QuickLogModal />
-      <PendingReviewModal />
-      <AccountSetupModal />
+      {/* Global Modals — inside the same boundary: a modal render error
+          shows the friendly screen and remounts fresh on Go back. */}
+      <ErrorBoundary>
+        <AuthModal />
+        <QuickLogModal />
+        <PendingReviewModal />
+        <AccountSetupModal />
+      </ErrorBoundary>
     </div>
   );
 };

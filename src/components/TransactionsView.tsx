@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { AddTransactionModal } from './AddTransactionModal';
 import { TransactionDetailModal } from './TransactionDetailModal';
+import { ErrorBoundary } from './ErrorBoundary';
 import { PersonPicker } from './PersonPicker';
 import { mainNames, subNames } from '../lib/categories';
 import {
@@ -390,14 +391,24 @@ export const TransactionsView: React.FC = () => {
         onClose={() => setIsAddModalOpen(false)}
       />
 
-      <TransactionDetailModal
-        transaction={detailTx}
-        onClose={() => setDetailTx(null)}
-        onEdit={(tx) => {
+      {/* v4.3: the detail modal is wrapped in an error boundary that
+          clears the selected record on Go back, so a modal render error
+          can never blank the whole app or force a reopen. */}
+      <ErrorBoundary
+        onReset={() => {
           setDetailTx(null);
-          setEditTx(tx);
+          setEditTx(null);
         }}
-      />
+      >
+        <TransactionDetailModal
+          transaction={detailTx}
+          onClose={() => setDetailTx(null)}
+          onEdit={(tx) => {
+            setDetailTx(null);
+            setEditTx(tx);
+          }}
+        />
+      </ErrorBoundary>
       {editTx && (
         <AddTransactionModal
           key={editTx.id}

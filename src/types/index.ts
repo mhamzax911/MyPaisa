@@ -267,11 +267,42 @@ export interface GroupExpense {
   linkedTransactionId?: string;
   notes?: string;
   /**
+   * v4.3 daily-record fields. `meal` is the meal/item label for a
+   * daily record (Breakfast/Lunch/Dinner/Other); `presentMemberIds`
+   * is who was present that day — splits cover exactly those
+   * members, and absent members owe nothing for the record.
+   * Legacy expenses have neither field; readers fall back to the
+   * split ids as the present set and no meal label.
+   */
+  meal?: 'Breakfast' | 'Lunch' | 'Dinner' | 'Other';
+  presentMemberIds?: string[];
+  /**
    * v4.1: false hides this expense from the group's expense list (and
    * hides its linked history record). Group totals/balances unchanged.
    * Undefined = shown (all pre-v4.1 expenses).
    */
   includeInHistory?: boolean;
+}
+
+/**
+ * v4.3 group payment (month-end / 15-day payment, Hamza's flow): one
+ * member pays an amount into the GROUP POT — not to one person, and
+ * not tied to a single day's record. It reduces only that member's
+ * pending amount; it never enters expense totals and never moves a
+ * wallet. A payment to one specific member is a GroupSettlement
+ * instead (see recordGroupSettlement); the two lists are shown
+ * together as "Payment history" in the UI and both feed the ledger.
+ */
+export interface GroupPayment {
+  id: string;
+  date: string; // ISO string
+  personId: string;
+  amount: number;
+  /** How it was paid, e.g. Cash / Online / Card — user-typed, optional. */
+  method?: string;
+  notes?: string;
+  includeInHistory?: boolean;
+  createdAt: string;
 }
 
 /**
@@ -306,6 +337,20 @@ export interface BorrowLendGroup {
   expenses: GroupExpense[];
   /** Recorded settlement payments (v4.2). Absent = none yet. */
   settlements?: GroupSettlement[];
+  /** v4.3 pot payments (see GroupPayment). Absent = none yet. */
+  payments?: GroupPayment[];
+  /**
+   * v4.3 month cycle. 'active' (default, editable) or 'archived'
+   * (read-only: totals frozen, kept separate from the next month's
+   * group, still viewable and shareable). Absent = active.
+   */
+  status?: 'active' | 'archived';
+  /** ISO timestamp when the group was closed/archived, if any. */
+  archivedAt?: string;
+  /** Id of the group this group was closed from (the previous month), if any. */
+  previousGroupId?: string;
+  /** Human period label, e.g. "December 2026", shown in statements. Optional. */
+  periodLabel?: string;
   createdAt: string;
 }
 
