@@ -6,4 +6,4 @@
  * here. Every visible "My Paisa v…" label must use this constant so a
  * hardcoded label can never again disagree with the installed build.
  */
-export const APP_VERSION = '4.3.0';
+export const APP_VERSION = '4.3.1';
