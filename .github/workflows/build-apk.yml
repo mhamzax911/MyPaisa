@@ -1,21 +1,23 @@
 name: Build Android APK
 
-# Builds My Paisa for Android via Capacitor.
-# Two jobs: debug APK on every push/PR, and a signed release APK on manual dispatch.
+# MyPaisa — Build Android APK (debug + signed release)
 #
 # HOW TO USE
-#   1. Push to main (or open a PR) -> debug APK artifact "My Paisa-debug".
-#   2. Actions -> Build Android APK -> Run workflow -> signed release APK artifact "My Paisa-release".
-#      The release job requires these repository secrets (Settings -> Secrets and variables -> Actions):
-#        ANDROID_KEYSTORE_BASE64 - base64 of your release keystore (.jks/.keystore)
-#        ANDROID_KEYSTORE_PASSWORD - keystore password
-#        ANDROID_KEY_ALIAS - key alias
-#        ANDROID_KEY_PASSWORD - key password
-#      Without the secrets, the release job fails at the "Check signing secrets" step.
+#  Push to main/master or open a PR -> Debug APK artifact "My Paisa-debug-apk"
+#  Actions -> Build Android APK -> Run workflow (main) -> Signed Release APK artifact "My Paisa-release"
 #
-# The keystore must be a STABLE, private key: reusing the same keystore+alias for every
-# release lets Android update the installed app in place. Changing it forces an uninstall.
-# This workflow signs with exactly one keystore per release, configured via env vars.
+# Release signing requires these repository secrets (Settings -> Secrets and variables -> Actions):
+#  ANDROID_KEYSTORE_BASE64 - base64 of the stable private release keystore (.jks/.keystore)
+#  ANDROID_KEYSTORE_PASSWORD - keystore password
+#  ANDROID_KEY_ALIAS - key alias
+#  ANDROID_KEY_PASSWORD - key password
+#
+# The signing key must stay the SAME across releases: Android refuses to update an installed
+# app if the signing certificate changes. Keep the keystore private and back it up.
+# Release certificate fingerprints (SHA-1 / SHA-256) are recorded in the v4.3.1 Release notes.
+#
+# NOTE: Version numbers are set in the workflow (versionCode 43100 / versionName "4.3.1"),
+# so the built APK always matches the release being published.
 
 on:
   push:
@@ -31,6 +33,7 @@ jobs:
   debug-apk:
     name: Debug APK
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -51,28 +54,10 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      - name: Cache Gradle
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-          key: gradle-${{ runner.os }}-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
-          restore-keys: |
-            gradle-${{ runner.os }}-
-
-      - name: Cache npm
-        uses: actions/cache@v4
-        with:
-          path: ~/.npm
-          key: npm-${{ runner.os }}-${{ hashFiles('**/package-lock.json') }}
-          restore-keys: |
-            npm-${{ runner.os }}-
-
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
         with:
-          packages: platform-tools platforms;android-34 platforms;android-35 build-tools;34.0.0 build-tools;35.0.0
+          packages: platform-tools platforms;android-34 build-tools;34.0.0
 
       - name: Install dependencies
         run: npm ci || npm install
@@ -83,161 +68,157 @@ jobs:
       - name: Build web bundle
         run: npx vite build
 
-      - name: Install Capacitor CLI
-        run: npm install -D @capacitor/cli @capacitor/core @capacitor/android
+      - name: Regenerate brand assets
+        continue-on-error: true
+        run: |
+          pip install --quiet Pillow || true
+          python3 brand/generate_assets.py || true
 
       - name: Create Android project
-        run: npx cap add android || true
+        run: |
+          if [ ! -d android ]; then npx cap add android; fi
 
       - name: Sync Capacitor
-        run: npx cap sync android
+        run: |
+          npx cap sync android
+          node scripts/apply-android-assets.mjs
 
       - name: Set Android version 4.3.1
         run: |
-          sed -i 's/versionCode [0-9]*/versionCode 43100/' android/app/build.gradle
-          sed -i 's/versionName "[^"]*"/versionName "4.3.1"/' android/app/build.gradle
-          grep -E 'applicationId|versionCode|versionName' android/app/build.gradle
+          sed -E -i 's/versionCode [0-9]+/versionCode 43100/' android/app/build.gradle
+          sed -E -i 's/versionName "[^"]*"/versionName "4.3.1"/' android/app/build.gradle
+          grep -nE 'applicationId|versionCode|versionName' android/app/build.gradle
+          grep -q 'applicationId "com.sihfz.mypaisa"' android/app/build.gradle
+          grep -q 'versionCode 43100' android/app/build.gradle
+          grep -q 'versionName "4.3.1"' android/app/build.gradle
 
       - name: Build debug APK
         run: |
           cd android
           chmod +x gradlew
-          ./gradlew assembleDebug --stacktrace
+          ./gradlew assembleDebug --no-daemon
 
       - name: Rename APK
         run: |
-          mkdir -p output
-          APK=$(find android/app/build/outputs/apk/debug -name "*.apk" | head -n 1)
-          cp "$APK" output/app-debug.apk
-          ls -lh output/
+          mkdir -p out
+          cp android/app/build/outputs/apk/debug/app-debug.apk "out/My Paisa-debug-$(date +%Y%m%d)-${GITHUB_SHA::7}.apk"
+          ls -lh out
 
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
         with:
-          name: My Paisa-debug
-          path: output/app-debug.apk
+          name: My Paisa-debug-apk
+          path: out/*.apk
+          if-no-files-found: error
           retention-days: 30
 
   release-apk:
     name: Signed Release APK
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     if: ${{ github.event_name == 'workflow_dispatch' }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
 
       - name: Check signing secrets
+        id: check
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          if [ -z "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" ]; then echo "ANDROID_KEYSTORE_BASE64 is missing"; exit 1; fi
-          if [ -z "${{ secrets.ANDROID_KEYSTORE_PASSWORD }}" ]; then echo "ANDROID_KEYSTORE_PASSWORD is missing"; exit 1; fi
-          if [ -z "${{ secrets.ANDROID_KEY_ALIAS }}" ]; then echo "ANDROID_KEY_ALIAS is missing"; exit 1; fi
-          if [ -z "${{ secrets.ANDROID_KEY_PASSWORD }}" ]; then echo "ANDROID_KEY_PASSWORD is missing"; exit 1; fi
+          if [ -z "$KEYSTORE" ]; then echo "ANDROID_KEYSTORE_BASE64 is missing"; exit 1; fi
+          if [ -z "$KEYSTORE_PASSWORD" ]; then echo "ANDROID_KEYSTORE_PASSWORD is missing"; exit 1; fi
+          if [ -z "$KEY_ALIAS" ]; then echo "ANDROID_KEY_ALIAS is missing"; exit 1; fi
+          if [ -z "$KEY_PASSWORD" ]; then echo "ANDROID_KEY_PASSWORD is missing"; exit 1; fi
+          echo "ready=true" >> "$GITHUB_OUTPUT"
           echo "Signing secrets present (values hidden)"
 
-      - name: Sync lockfile version
-        run: |
-          node -e "const fs=require('fs'); const p=JSON.parse(fs.readFileSync('package.json','utf8')); const l=JSON.parse(fs.readFileSync('package-lock.json','utf8')); l.version=p.version; if(l.packages&&l.packages['']) l.packages[''].version=p.version; fs.writeFileSync('package-lock.json', JSON.stringify(l, null, 2) + '\n');"
-
       - name: Set up Node.js
+        if: steps.check.outputs.ready == 'true'
         uses: actions/setup-node@v4
         with:
           node-version: '22'
           cache: npm
 
       - name: Set up JDK 21
+        if: steps.check.outputs.ready == 'true'
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '21'
 
-      - name: Cache Gradle
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-          key: gradle-${{ runner.os }}-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
-          restore-keys: |
-            gradle-${{ runner.os }}-
-
-      - name: Cache npm
-        uses: actions/cache@v4
-        with:
-          path: ~/.npm
-          key: npm-${{ runner.os }}-${{ hashFiles('**/package-lock.json') }}
-          restore-keys: |
-            npm-${{ runner.os }}-
-
       - name: Set up Android SDK
+        if: steps.check.outputs.ready == 'true'
         uses: android-actions/setup-android@v3
         with:
-          packages: platform-tools platforms;android-34 platforms;android-35 build-tools;34.0.0 build-tools;35.0.0
-
-      - name: Install dependencies
-        run: npm ci || npm install
-
-      - name: Type check
-        run: npm run typecheck
+          packages: platform-tools platforms;android-34 build-tools;34.0.0
 
       - name: Build web bundle
-        run: npx vite build
-
-      - name: Install Capacitor CLI
-        run: npm install -D @capacitor/cli @capacitor/core @capacitor/android
-
-      - name: Create Android project
-        run: npx cap add android || true
-
-      - name: Sync Capacitor
-        run: npx cap sync android
-
-      - name: Set Android version 4.3.1
+        if: steps.check.outputs.ready == 'true'
         run: |
-          sed -i 's/versionCode [0-9]*/versionCode 43100/' android/app/build.gradle
-          sed -i 's/versionName "[^"]*"/versionName "4.3.1"/' android/app/build.gradle
-          grep -E 'applicationId|versionCode|versionName' android/app/build.gradle
+          npm ci || npm install
+          npx vite build
+          pip install --quiet Pillow || true
+          python3 brand/generate_assets.py || true
+          if [ ! -d android ]; then npx cap add android; fi
+          npx cap sync android
+          node scripts/apply-android-assets.mjs || true
+          sed -E -i 's/versionCode [0-9]+/versionCode 43100/' android/app/build.gradle
+          sed -E -i 's/versionName "[^"]*"/versionName "4.3.1"/' android/app/build.gradle
+          grep -nE 'applicationId|versionCode|versionName' android/app/build.gradle
+          grep -q 'applicationId "com.sihfz.mypaisa"' android/app/build.gradle
+          grep -q 'versionCode 43100' android/app/build.gradle
+          grep -q 'versionName "4.3.1"' android/app/build.gradle
 
-      - name: Configure signing and patch build.gradle
-        env:
-          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          KEYSTORE_PATH: ${{ github.workspace }}/release.keystore
-          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+      - name: Decode keystore
+        if: steps.check.outputs.ready == 'true'
         run: |
-          echo "$KEYSTORE_B64" | base64 -d > release.keystore
-          ls -lh release.keystore
-          grep -q "applicationId" android/app/build.gradle || echo "applicationId missing"
-          sed -i 's|// signing placeholder|signingConfigs { release { storeFile file(System.getenv("KEYSTORE_PATH") ?: "release.keystore")
-              storePassword System.getenv("KEYSTORE_PASSWORD")
-              keyAlias System.getenv("KEY_ALIAS")
-              keyPassword System.getenv("KEY_PASSWORD") } }|' android/app/build.gradle
-          sed -i 's|signingConfig signingConfigs.debug|signingConfig signingConfigs.release|' android/app/build.gradle
-          sed -i 's/versionCode [0-9]*/versionCode 43100/' android/app/build.gradle
-          sed -i 's/versionName "[^"]*"/versionName "4.3.1"/' android/app/build.gradle
-          grep -E 'applicationId|versionCode|versionName|signingConfig' android/app/build.gradle || true
+          echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 -d > android/app/mypaisa.jks
+          ls -lh android/app/mypaisa.jks
+
+      - name: Write signing config
+        if: steps.check.outputs.ready == 'true'
+        run: |
+          cat >> android/app/build.gradle <<'GRADLE'
+          android {
+              signingConfigs {
+                  release {
+                      storeFile file('mypaisa.jks')
+                      storePassword System.getenv('ANDROID_KEYSTORE_PASSWORD')
+                      keyAlias System.getenv('ANDROID_KEY_ALIAS')
+                      keyPassword System.getenv('ANDROID_KEY_PASSWORD')
+                  }
+              }
+              buildTypes {
+                  release {
+                      signingConfig signingConfigs.release
+                      minifyEnabled false
+                  }
+              }
+          }
+          GRADLE
 
       - name: Build signed release APK
+        if: steps.check.outputs.ready == 'true'
         env:
-          KEYSTORE_PATH: ${{ github.workspace }}/release.keystore
-          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           cd android
           chmod +x gradlew
-          ./gradlew assembleRelease --stacktrace
+          ./gradlew assembleRelease bundleRelease --no-daemon
 
-      - name: Rename APK
-        run: |
-          mkdir -p output
-          APK=$(find android/app/build/outputs/apk/release -name "*.apk" | head -n 1)
-          cp "$APK" output/app-release.apk
-          ls -lh output/
-
-      - name: Upload signed release APK
+      - name: Upload signed artifacts
+        if: steps.check.outputs.ready == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: My Paisa-release
-          path: output/app-release.apk
-          retention-days: 90
+          path: |
+            android/app/build/outputs/apk/release/*.apk
+            android/app/build/outputs/bundle/release/*.aab
+          if-no-files-found: error
+          retention-days: 30
