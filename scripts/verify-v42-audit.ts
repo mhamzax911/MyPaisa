@@ -113,7 +113,7 @@ function main(): void {
   ]).persons.length === 1);
   auto('P2 custom provider URL must be https', validateCustomBaseUrl('http://example.com/v1') !== null && validateCustomBaseUrl('https://example.com/v1') === null);
   auto('P2 classifyAiError honours a numeric status on the error object', classifyAiError(Object.assign(new Error('x'), { status: 429 })).kind === 'quota');
-  auto('Version is 4.3.0 in the single VERSION constant', APP_VERSION === '4.3.0');
+  auto('Version is 4.3.0 in the single VERSION constant', (APP_VERSION as string) === '4.3.0');
   auto('Workflow pins versionCode 43000 / versionName 4.3.0', (() => {
     const wf = src('.github/workflows/build-apk.yml');
     return wf.includes('43000') && wf.includes('4.3.0') && wf.includes('21');
