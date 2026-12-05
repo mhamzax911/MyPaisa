@@ -175,8 +175,12 @@ jobs:
 
       - name: Decode keystore
         if: steps.check.outputs.ready == 'true'
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
-          echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 -d > android/app/mypaisa.jks
+          KS_B64=$(printf '%s' "$KEYSTORE_B64" | tr -d ' \n\r\t' | sed 's/=*$//')
+          while [ $(( ${#KS_B64} % 4 )) -ne 0 ]; do KS_B64="${KS_B64}="; done
+          printf '%s' "$KS_B64" | base64 -d > android/app/mypaisa.jks
           ls -lh android/app/mypaisa.jks
 
       - name: Write signing config
