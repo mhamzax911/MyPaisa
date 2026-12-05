@@ -1,0 +1,55 @@
+name: Extract Upload v4.3.1
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  extract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Extract uploaded zip
+        run: |
+          set -e
+          ls -la
+          test -f MyPaisa-v4.3.1.zip
+          rm -rf /tmp/extracted
+          mkdir -p /tmp/extracted
+          unzip -q MyPaisa-v4.3.1.zip -d /tmp/extracted
+          rm -rf /tmp/extracted/.git
+          find /tmp/extracted -maxdepth 2 | head -n 100
+          SRC=""
+          if [ -d /tmp/extracted/MyPaisa-v4.3.1 ]; then SRC=/tmp/extracted/MyPaisa-v4.3.1; elif [ -d /tmp/extracted/MyPaisa-v4.3 ]; then SRC=/tmp/extracted/MyPaisa-v4.3; elif [ -f /tmp/extracted/package.json ]; then SRC=/tmp/extracted; else DIRS=$(find /tmp/extracted -mindepth 1 -maxdepth 1 -type d); COUNT=$(echo "$DIRS" | wc -l); if [ "$COUNT" -eq 1 ]; then SRC="$DIRS"; else SRC=/tmp/extracted; fi; fi
+          echo "SRC=$SRC"
+          ls -la "$SRC"
+          test -f "$SRC/package.json"
+          grep -q '"version": "4.3.1"' "$SRC/package.json"
+          test -f "$SRC/src/lib/version.ts"
+          grep -q "4.3.1" "$SRC/src/lib/version.ts"
+          find "$SRC" -name "ErrorBoundary.tsx" | grep -q .
+          test -f "$SRC/.github/workflows/build-apk.yml"
+          grep -q "release-apk" "$SRC/.github/workflows/build-apk.yml"
+          cp .github/workflows/build-apk.yml /tmp/preserved-build-apk.yml
+          cp .github/workflows/publish-release.yml /tmp/preserved-publish-release.yml
+          git rm -r -q -- . || true
+          cp -r "$SRC"/. .
+          mkdir -p .github/workflows
+          cp /tmp/preserved-build-apk.yml .github/workflows/build-apk.yml
+          cp /tmp/preserved-publish-release.yml .github/workflows/publish-release.yml
+          cp "$SRC/.github/workflows/build-apk.yml" ./build-apk-from-zip.yml
+          ls -la
+          test -f package.json
+          grep -q '"version": "4.3.1"' package.json
+          test -f src/lib/version.ts
+          grep -q "4.3.1" src/lib/version.ts
+          find . -name "ErrorBoundary.tsx" | grep -q .
+          test -f .github/workflows/build-apk.yml
+          test -f .github/workflows/publish-release.yml
+          test -f build-apk-from-zip.yml
+          test ! -f MyPaisa-v4.3.1.zip
+          git config user.name "mhamzax911"
+          git config user.email "mhamzax911@users.noreply.github.com"
+          git add -A
+          git status --short
+          git commit -m "MyPaisa v4.3.1"
+          git push
