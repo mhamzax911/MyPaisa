@@ -1,0 +1,42 @@
+name: Verify APK fingerprint
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Build run id holding the My Paisa-release artifact
+        required: true
+        default: "47698394509"
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: My Paisa-release
+          path: apk
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - uses: android-actions/setup-android@v3
+      - name: Verify signing certificate fingerprint
+        run: |
+          set -euo pipefail
+          ls -lhR apk
+          APK=$(find apk -name '*.apk' | head -n 1)
+          echo "APK=$APK"
+          ls -lh "$APK"
+          sha256sum "$APK"
+          APKSIGNER=$(find "$ANDROID_SDK_ROOT/build-tools" -name apksigner | sort | tail -n 1)
+          echo "APKSIGNER=$APKSIGNER"
+          "$APKSIGNER" verify --print-certs --verbose "$APK" | tee certs.txt
+          tr -d ':[:space:]' < certs.txt | tr 'A-Z' 'a-z' > certs-normalized.txt
+          grep -F '72a9aae2b493574b076a42f300f9ad12577f329553bf271c6203a62d9501bf8a' certs-normalized.txt
+          grep -F 'afdc92878ede600342d5ecf11ca9c87c945701ea' certs-normalized.txt
+          AAPT2=$(find "$ANDROID_SDK_ROOT/build-tools" -name aapt2 | sort | tail -n 1)
+          "$AAPT2" dump badging "$APK" | head -n 5
+          echo 'FINGERPRINT MATCH'
