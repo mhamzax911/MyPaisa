@@ -1,4 +1,4 @@
-name: Publish Release v4.3.1
+name: Publish Release v4.4.0
 on:
   workflow_dispatch:
 permissions:
@@ -11,30 +11,24 @@ jobs:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@v4
-      - name: Download release APK artifact from build run BUILD_RUN_ID_PLACEHOLDER
+      - name: Download release APK artifact from build run 47698394509
         uses: actions/download-artifact@v4
         with:
           name: My Paisa-release
-          run-id: BUILD_RUN_ID_PLACEHOLDER
+          run-id: 47698394509
           github-token: ${{ secrets.GITHUB_TOKEN }}
           path: artifact
       - name: List artifact and write release notes
         run: |
-          ls -lh artifact
+          ls -lhR artifact
           cat > notes.md <<'EOF'
-          MyPaisa v4.3.1
+          MyPaisa v4.4.0
 
+          - New separate simple Groups page (own tab; group list + New Group; Equal divide with live per-person share; Custom like single borrow/lend with save-and-add-another; payment/pending/share/new-month under More options)
+          - History blank-screen crash fix + group redesign from v4.3.0
           - Stable private signing fix: this build is signed with one permanent private key, so future updates will install over this build without uninstalling. This is the LAST build that needs uninstall + restore.
-          - The v4.3.0 crash fix + group redesign (already in v4.3.0):
-          - History blank-screen crash fix: tapping a record no longer blanks the app, plus an error boundary safety net
-          - Group expense redesign for daily mess/food records: members present that day, equal split among present OR custom per-person amounts with auto total
-          - Amounts accumulate as owed: payment is recorded separately at month-end: days, with unpaid/paid/pending per person and payment history
-          - Per-person and full-group share statements
-          - Start-new-month archives the old group read-only and starts a fresh group with the same members
-          - Drive sync restored (Settings Client ID field + native sign-in)
-          - UI/layout professional polish
 
-          Version 4.3.1, versionCode 43100. Same appId: com.sihfz.mypaisa.
+          Version 4.4.0, versionCode 44000. Same appId: com.sihfz.mypaisa.
 
           Signed release APK: install by allowing unknown sources.
 
@@ -47,13 +41,13 @@ jobs:
           Gboard/hardware-back/live-API behaviour is still not phone-tested.
           EOF
           cat notes.md
-      - name: Create Release v4.3.1
+      - name: Create Release v4.4.0
         run: |
-          APK=$(ls artifact/*.apk | head -n 1)
+          APK=$(find artifact -name '*.apk' | head -n 1)
           echo "APK=$APK"
           ls -lh "$APK"
           sha256sum "$APK"
           cp "$APK" My.Paisa-release-apk.apk
           ls -lh My.Paisa-release-apk.apk
           sha256sum My.Paisa-release-apk.apk
-          gh release create v4.3.1 --title "MyPaisa v4.3.1" --target main --notes-file notes.md "My.Paisa-release-apk.apk"
+          gh release create v4.4.0 --title "MyPaisa v4.4.0" --target main --notes-file notes.md "My.Paisa-release-apk.apk"
