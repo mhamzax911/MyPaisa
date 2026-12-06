@@ -85,7 +85,7 @@ export const BudgetsView: React.FC = () => {
   return (
     <div className="flex flex-col gap-6 animate-in fade-in duration-300">
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-[#131316] p-7 rounded-[2rem] border border-zinc-800 shadow-xl">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-[#131316] p-5 sm:p-7 rounded-[2rem] border border-zinc-800 shadow-xl">
         <div>
           <div className="flex items-center gap-2 mb-1">
             <PieChart className="h-5 w-5 text-emerald-400" />
@@ -109,7 +109,7 @@ export const BudgetsView: React.FC = () => {
       {isAdding && (
         <form
           onSubmit={handleSaveBudget}
-          className="rounded-[2rem] bg-[#131316] border border-zinc-800 p-7 shadow-xl flex flex-col gap-4 animate-in slide-in-from-top-2"
+          className="rounded-[2rem] bg-[#131316] border border-zinc-800 p-5 sm:p-7 shadow-xl flex flex-col gap-4 animate-in slide-in-from-top-2"
         >
           <h3 className="text-sm font-bold text-white border-b border-zinc-800 pb-2">
             Configure Budget Cap
@@ -210,7 +210,7 @@ export const BudgetsView: React.FC = () => {
           return (
             <div
               key={b.id}
-              className={`rounded-[2rem] p-7 border shadow-xl flex flex-col justify-between transition-all bg-[#131316] ${
+              className={`rounded-[2rem] p-5 sm:p-7 border shadow-xl flex flex-col justify-between transition-all bg-[#131316] ${
                 isOver
                   ? 'border-rose-500/40'
                   : isWarning
@@ -220,8 +220,8 @@ export const BudgetsView: React.FC = () => {
             >
               <div>
                 <div className="flex items-center justify-between mb-4">
-                  <span className="text-sm font-semibold text-white">{b.category}</span>
-                  <div className="flex items-center gap-2">
+                  <span className="min-w-0 truncate text-sm font-semibold text-white">{b.category}</span>
+                  <div className="flex shrink-0 items-center gap-2">
                     {isOver ? (
                       <span className="flex items-center gap-1 rounded-full bg-rose-500/20 px-2.5 py-0.5 text-[10px] font-mono font-bold text-rose-400 border border-rose-500/30">
                         <AlertTriangle className="h-3 w-3" /> Exceeded
@@ -238,14 +238,14 @@ export const BudgetsView: React.FC = () => {
 
                     <button
                       onClick={() => openFormFor(b)}
-                      className="p-1 text-zinc-500 hover:text-indigo-400 rounded-lg hover:bg-zinc-800"
+                      className="mp-tap flex items-center justify-center rounded-lg text-zinc-500 hover:text-indigo-400 hover:bg-zinc-800"
                       aria-label={`Edit budget for ${b.category}`}
                     >
                       <Pencil className="h-4 w-4" />
                     </button>
                     <button
                       onClick={() => setConfirmDeleteId(b.id)}
-                      className="p-1 text-zinc-500 hover:text-rose-400 rounded-lg hover:bg-zinc-800"
+                      className="mp-tap flex items-center justify-center rounded-lg text-zinc-500 hover:text-rose-400 hover:bg-zinc-800"
                       aria-label={`Delete budget for ${b.category}`}
                     >
                       <Trash2 className="h-4 w-4" />
@@ -256,12 +256,12 @@ export const BudgetsView: React.FC = () => {
                 <div className="flex items-baseline justify-between mb-2">
                   <span className="text-[11px] font-bold uppercase text-zinc-500">{b.period}</span>
                 </div>
-                <div className="flex items-baseline justify-between mb-2">
-                  <span className="text-3xl font-medium tracking-tight text-white">
+                <div className="flex items-baseline justify-between gap-2 mb-2">
+                  <span className="min-w-0 text-3xl font-medium tracking-tight text-white [overflow-wrap:anywhere]">
                     {userProfile.currencySymbol}
                     {b.spentAmount.toLocaleString()}
                   </span>
-                  <span className="text-xs text-zinc-500 font-mono">
+                  <span className="shrink-0 text-right text-xs text-zinc-500 font-mono [overflow-wrap:anywhere]">
                     Cap: {userProfile.currencySymbol}
                     {b.limitAmount.toLocaleString()}
                   </span>

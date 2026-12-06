@@ -237,7 +237,7 @@ export const TransactionsView: React.FC = () => {
   return (
     <div className="flex flex-col gap-6 animate-in fade-in duration-300">
       {/* Header Bar */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-[#131316] p-7 rounded-[2rem] border border-zinc-800 shadow-xl">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-[#131316] p-5 sm:p-7 rounded-[2rem] border border-zinc-800 shadow-xl">
         <div className="min-w-0">
           <div className="flex items-center gap-2 mb-1">
             <Receipt className="h-5 w-5 shrink-0 text-emerald-400" />

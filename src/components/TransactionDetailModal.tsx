@@ -120,7 +120,7 @@ export const TransactionDetailModal: React.FC<TransactionDetailModalProps> = ({ 
 
           <div className="mp-modal-body p-5 flex flex-col gap-4">
             <div className="text-center py-2">
-              <span className={`mp-num text-3xl font-extrabold ${tone}`}>
+              <span className={`mp-num block text-3xl font-extrabold [overflow-wrap:anywhere] ${tone}`}>
                 {tx.type === 'transfer' ? '⇄' : tx.type === 'income' ? '+' : '-'}
                 {userProfile.currencySymbol}
                 {displayAmount.toLocaleString(undefined, { minimumFractionDigits: 2 })}

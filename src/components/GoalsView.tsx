@@ -99,7 +99,7 @@ export const GoalsView: React.FC = () => {
   return (
     <div className="flex flex-col gap-6 animate-in fade-in duration-300 pb-16 md:pb-6">
       {/* Header */}
-      <div className={`flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-7 rounded-[2rem] border shadow-xl transition-colors ${
+      <div className={`flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-5 sm:p-7 rounded-[2rem] border shadow-xl transition-colors ${
         isDark ? 'bg-[#131316] border-zinc-800' : 'bg-white border-zinc-200'
       }`}>
         <div>
@@ -127,7 +127,7 @@ export const GoalsView: React.FC = () => {
       {isAdding && (
         <form
           onSubmit={handleCreateGoal}
-          className={`rounded-[2rem] border p-7 shadow-xl flex flex-col gap-4 animate-in slide-in-from-top-2 ${
+          className={`rounded-[2rem] border p-5 sm:p-7 shadow-xl flex flex-col gap-4 animate-in slide-in-from-top-2 ${
             isDark ? 'bg-[#131316] border-zinc-800' : 'bg-white border-zinc-200'
           }`}
         >
@@ -263,11 +263,11 @@ export const GoalsView: React.FC = () => {
             >
               <div>
                 <div className="flex items-center justify-between mb-4">
-                  <div className="flex items-center gap-3">
-                    <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-indigo-500/20 text-indigo-500 border border-indigo-500/30">
+                  <div className="flex min-w-0 items-center gap-3">
+                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-indigo-500/20 text-indigo-500 border border-indigo-500/30">
                       <Trophy className="h-5 w-5" />
                     </div>
-                    <div>
+                    <div className="min-w-0">
                       <h3 className={`text-sm font-bold ${isDark ? 'text-white' : 'text-zinc-900'}`}>{g.title}</h3>
                       <span className="text-[11px] text-zinc-500 font-mono">Target Date: {g.deadline}</span>
                     </div>
@@ -282,7 +282,7 @@ export const GoalsView: React.FC = () => {
                         setEditDeadline(g.deadline);
                         setEditNotes(g.notes ?? '');
                       }}
-                      className="p-1.5 text-zinc-500 hover:text-indigo-400 hover:bg-zinc-800 rounded-lg"
+                      className="mp-tap flex items-center justify-center rounded-lg text-zinc-500 hover:text-indigo-400 hover:bg-zinc-800"
                       aria-label={`Edit ${g.title}`}
                     >
                       <Pencil className="h-4 w-4" />
@@ -291,7 +291,7 @@ export const GoalsView: React.FC = () => {
                       onClick={() => {
                         setConfirmDeleteGoalId(g.id);
                       }}
-                      className="p-1.5 text-zinc-500 hover:text-rose-500 hover:bg-zinc-800 rounded-lg"
+                      className="mp-tap flex items-center justify-center rounded-lg text-zinc-500 hover:text-rose-500 hover:bg-zinc-800"
                       aria-label={`Delete ${g.title}`}
                     >
                       <Trash2 className="h-4 w-4" />
@@ -301,7 +301,7 @@ export const GoalsView: React.FC = () => {
 
                 <div className="my-4">
                   <div className="flex items-baseline justify-between gap-2 mb-1.5">
-                    <span className={`mp-num min-w-0 truncate text-3xl font-medium tracking-tight ${isDark ? 'text-white' : 'text-zinc-900'}`}>
+                    <span className={`mp-num min-w-0 text-3xl font-medium tracking-tight [overflow-wrap:anywhere] ${isDark ? 'text-white' : 'text-zinc-900'}`}>
                       {userProfile.currencySymbol}
                       {g.currentAmount.toLocaleString()}
                     </span>
@@ -318,11 +318,11 @@ export const GoalsView: React.FC = () => {
                   </div>
 
                   <div className="flex justify-between gap-2 text-[11px] text-zinc-500 font-mono mt-3">
-                    <span className="mp-num min-w-0 truncate">
+                    <span className="mp-num min-w-0 [overflow-wrap:anywhere]">
                       Target: {userProfile.currencySymbol}
                       {g.targetAmount.toLocaleString()}
                     </span>
-                    <span className="mp-num shrink-0">
+                    <span className="mp-num min-w-0 shrink-0 text-right [overflow-wrap:anywhere]">
                       Rem: {userProfile.currencySymbol}
                       {remaining.toLocaleString()}
                     </span>
@@ -370,7 +370,7 @@ export const GoalsView: React.FC = () => {
                     ) : (
                       [...(g.contributions ?? [])].reverse().map((c) => (
                         <div key={c.id} className="flex items-center justify-between gap-2 text-[11px]">
-                          <span>
+                          <span className="min-w-0 break-words">
                             {c.direction === 'in' ? 'Deposited' : 'Withdrew'} {userProfile.currencySymbol}{c.amount.toLocaleString()} · {new Date(c.date).toLocaleDateString()}
                             {c.walletDeltaApplied ? ' · wallet' : ' · ledger only'}
                             {c.notes ? ` — ${c.notes}` : ''}

@@ -75,7 +75,7 @@ export const MemoriesView: React.FC = () => {
   return (
     <div className="flex flex-col gap-6 animate-in fade-in duration-300 pb-16 md:pb-6">
       {/* Header */}
-      <div className={`p-7 rounded-[2rem] border shadow-xl flex flex-col sm:flex-row sm:items-center justify-between gap-4 transition-colors ${
+      <div className={`p-5 sm:p-7 rounded-[2rem] border shadow-xl flex flex-col sm:flex-row sm:items-center justify-between gap-4 transition-colors ${
         isDark ? 'bg-[#131316] border-zinc-800' : 'bg-white border-slate-200/90 shadow-xs'
       }`}>
         <div>
@@ -224,12 +224,12 @@ export const MemoriesView: React.FC = () => {
               }`}
             >
               <div className="flex items-start justify-between gap-3 mb-3">
-                <div className="flex items-center gap-3">
+                <div className="flex min-w-0 items-center gap-3">
                   <div className="h-12 w-12 rounded-2xl bg-amber-500/10 border border-amber-500/20 flex items-center justify-center text-amber-500 shrink-0">
                     <Trophy className="h-6 w-6" />
                   </div>
-                  <div>
-                    <h4 className={`text-sm font-bold tracking-tight ${isDark ? 'text-white' : 'text-slate-900'}`}>
+                  <div className="min-w-0">
+                    <h4 className={`mp-clamp-2 text-sm font-bold tracking-tight ${isDark ? 'text-white' : 'text-slate-900'}`}>
                       {mem.title}
                     </h4>
                     <span className="text-[11px] text-zinc-500 font-medium flex items-center gap-1 mt-0.5">

@@ -126,7 +126,7 @@ export const ItemTrackerView: React.FC = () => {
           </div>
           <div className="mp-inset p-3">
             <p className="text-[11px] font-semibold uppercase tracking-wide mp-text-3">Spent restocking</p>
-            <p className="mp-num mt-1 truncate text-xl font-extrabold mp-brand-fg">
+            <p className="mp-num mt-1 text-xl font-extrabold mp-brand-fg [overflow-wrap:anywhere]">
               {cur}{monthlySummary.spentRestocking.toLocaleString()}
             </p>
           </div>

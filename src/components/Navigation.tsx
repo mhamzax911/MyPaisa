@@ -92,6 +92,13 @@ export const Navigation: React.FC = () => {
       badge: activeGroupsCount > 0 ? `${activeGroupsCount}` : undefined,
       description: 'Shared Spending Groups',
     },
+    {
+      id: 'persons',
+      label: 'Persons',
+      icon: UserCheck,
+      badge: borrowLendPersons.length > 0 ? `${borrowLendPersons.length}` : undefined,
+      description: 'Everyone & Their Records',
+    },
     { id: 'memories', label: 'Memory Vault', icon: Trophy, badge: memories.length > 0 ? `${memories.length}` : undefined, description: 'Financial Milestone Notes' },
     { id: 'ai_assistant', label: 'AI Advisor', icon: Bot, badge: 'AI', description: 'Smart Money Advice' },
     { id: 'analytics', label: 'Analytics & Export', icon: BarChart3, description: 'Reports, CSV & PDF Export' },
@@ -387,7 +394,7 @@ export const Navigation: React.FC = () => {
                         <div className="text-xs font-extrabold flex items-center gap-2">
                           <span>{item.label}</span>
                           {item.badge && (
-                            <span className="px-1.5 py-0.5 rounded-full text-[8px] font-mono font-bold bg-amber-500/20 text-amber-500 border border-amber-500/30">
+                            <span className="px-1.5 py-0.5 rounded-full text-[11px] font-mono font-bold bg-amber-500/20 text-amber-500 border border-amber-500/30">
                               {item.badge}
                             </span>
                           )}

@@ -66,7 +66,10 @@ import {
   aggregatePersonRecords,
   createOrSelectPerson,
   mergeDuplicatePersons,
+  mergePersonInto as mergePersonIntoLib,
+  removePersonPreservingRecords as removePersonPreservingRecordsLib,
   repointPersonIds,
+  resolvePersonName,
   type PersonAggregate,
 } from '../lib/persons';
 import { findDefinition, mainNames, seedCategories, subNames } from '../lib/categories';
@@ -219,7 +222,7 @@ interface FinancialContextType {
   // Actions - Tab Navigation
   /** 'ai' is accepted as an alias for 'ai_assistant' (P0-4: the Dashboard button used 'ai'). */
   setActiveTab: (tab: string) => void;
-  /** Person id a view asked to open (TransactionsView → person detail). BorrowLendView consumes it. */
+  /** Person id a view asked to open (TransactionsView → person detail). PersonsView consumes it (v4.5: every entry point lands on the same enriched detail). */
   requestedPersonId: string | null;
   openPersonDetail: (personId: string) => void;
   clearRequestedPerson: () => void;
@@ -373,6 +376,24 @@ interface FinancialContextType {
   /** All records for one person across every module (person detail view + export + AI summary). */
   personAggregateFor: (personId: string) => PersonAggregate | null;
   updateBorrowLendPerson: (personId: string, patch: { name?: string; phone?: string; notes?: string }) => { ok: boolean; message: string };
+  /**
+   * v4.5 Persons page rename: a free name renames in place; a name
+   * that already belongs to another person does NOT rename and does
+   * NOT create a duplicate — it returns action 'merge-needed' so the
+   * UI can offer merging into the existing person instead.
+   */
+  renamePersonWithMerge: (personId: string, name: string) => { ok: boolean; message: string; action: 'renamed' | 'merge-needed'; existingPersonId?: string; existingName?: string };
+  /** Merge one person into another (entries joined, references re-pointed, source removed). No record is dropped. */
+  mergePersonInto: (sourceId: string, targetId: string) => { ok: boolean; message: string };
+  /**
+   * v4.5 Persons page delete (preserving delete): with records, the
+   * registry entry is removed and records stay as "Removed member"
+   * with totals unchanged; without records, removed fully. Never
+   * deletes transactions/group records and never reverses wallet
+   * moves. (Borrow & Lend's own delete keeps its separate,
+   * history-deleting behaviour.)
+   */
+  deletePersonPreservingRecords: (personId: string) => { ok: boolean; message: string; removed: 'full' | 'preserved' | 'not-found'; recordCount: number };
   personNetOf: (person: BorrowLendPerson) => number;
 
   // Actions - Borrow & Lend groups (P1)
@@ -566,7 +587,7 @@ export const FinancialProvider: React.FC<{ children: ReactNode }> = ({ children 
   const [requestedPersonId, setRequestedPersonId] = useState<string | null>(null);
   const openPersonDetail = useCallback((personId: string) => {
     setRequestedPersonId(personId);
-    navigateTo('borrow_lend');
+    navigateTo('persons');
   }, [navigateTo]);
   const clearRequestedPerson = useCallback(() => setRequestedPersonId(null), []);
   // Group detail requested from another view (person detail → Groups page, v4.4).
@@ -2764,7 +2785,7 @@ export const FinancialProvider: React.FC<{ children: ReactNode }> = ({ children 
   const personAggregateFor = (personId: string): PersonAggregate | null => {
     const person = borrowLendPersons.find((p) => p.id === personId);
     if (!person) return null;
-    return aggregatePersonRecords(person, transactions, borrowLendGroups);
+    return aggregatePersonRecords(person, transactions, borrowLendGroups, (id) => resolvePersonName(borrowLendPersons, id));
   };
 
   const updateBorrowLendPerson = (
@@ -2791,6 +2812,71 @@ export const FinancialProvider: React.FC<{ children: ReactNode }> = ({ children 
       )
     );
     return { ok: true, message: 'Person updated.' };
+  };
+
+  /** v4.5 Persons page rename with the merge offer (see interface docs). */
+  const renamePersonWithMerge = (
+    personId: string,
+    name: string
+  ): { ok: boolean; message: string; action: 'renamed' | 'merge-needed'; existingPersonId?: string; existingName?: string } => {
+    const person = borrowLendPersons.find((p) => p.id === personId);
+    if (!person) return { ok: false, message: 'Person not found.', action: 'renamed' };
+    const clean = name.trim().replace(/\s+/g, ' ');
+    if (!clean) return { ok: false, message: 'Enter a name.', action: 'renamed' };
+    if (normalizePersonName(clean) === normalizePersonName(person.name)) {
+      // Same name, different spelling/case only: normalise in place.
+      setBorrowLendPersons((prev) => prev.map((x) => (x.id === personId ? { ...x, name: clean } : x)));
+      return { ok: true, message: 'Person updated.', action: 'renamed' };
+    }
+    const clash = borrowLendPersons.find(
+      (x) => x.id !== personId && normalizePersonName(x.name) === normalizePersonName(clean)
+    );
+    if (clash) {
+      return {
+        ok: false,
+        message: `A person named "${clash.name}" already exists.`,
+        action: 'merge-needed',
+        existingPersonId: clash.id,
+        existingName: clash.name,
+      };
+    }
+    setBorrowLendPersons((prev) => prev.map((x) => (x.id === personId ? { ...x, name: clean } : x)));
+    return { ok: true, message: 'Person updated.', action: 'renamed' };
+  };
+
+  /** v4.5 merge: source into target, via the pure helper in lib/persons. */
+  const mergePersonInto = (sourceId: string, targetId: string): { ok: boolean; message: string } => {
+    const source = borrowLendPersons.find((x) => x.id === sourceId);
+    const target = borrowLendPersons.find((x) => x.id === targetId);
+    if (!source || !target) return { ok: false, message: 'Person not found.' };
+    const merged = mergePersonIntoLib(sourceId, targetId, borrowLendPersons, borrowLendGroups, transactions);
+    if (!merged.merged) return { ok: false, message: 'Those two people could not be merged.' };
+    setBorrowLendPersons(merged.persons);
+    setBorrowLendGroups(merged.groups);
+    setTransactions(merged.transactions);
+    return { ok: true, message: `${source.name} merged into ${target.name}. Their records are now combined under one person.` };
+  };
+
+  /** v4.5 preserving delete: removes the registry entry, keeps every record (see lib/persons). */
+  const deletePersonPreservingRecords = (
+    personId: string
+  ): { ok: boolean; message: string; removed: 'full' | 'preserved' | 'not-found'; recordCount: number } => {
+    const person = borrowLendPersons.find((x) => x.id === personId);
+    if (!person) return { ok: false, message: 'Person not found.', removed: 'not-found', recordCount: 0 };
+    const result = removePersonPreservingRecordsLib(personId, borrowLendPersons, borrowLendGroups, transactions);
+    setBorrowLendPersons(result.persons);
+    setBorrowLendGroups(result.groups);
+    // Transactions are returned unchanged on purpose: their person
+    // links stay, so History keeps showing them as "Removed member".
+    if (result.removed === 'preserved') {
+      return {
+        ok: true,
+        message: `${person.name} removed from the people list. ${result.recordCount} record(s) stay and now show as "Removed member".`,
+        removed: 'preserved',
+        recordCount: result.recordCount,
+      };
+    }
+    return { ok: true, message: `${person.name} removed.`, removed: 'full', recordCount: 0 };
   };
 
   /* ----------------------- legacy item API (delegates) ----------------------- */
@@ -3993,6 +4079,9 @@ Rules:
         deletePersonEntry,
         deleteBorrowLendPerson,
         updateBorrowLendPerson,
+        renamePersonWithMerge,
+        mergePersonInto,
+        deletePersonPreservingRecords,
         ensurePerson,
         mergeDuplicatePersonsNow,
         personAggregateFor,

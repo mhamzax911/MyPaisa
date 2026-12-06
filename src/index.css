@@ -90,6 +90,22 @@ html, body, #root {
   background-color: var(--bg);
 }
 
+/* v4.5 overflow fix (root): the app must never scroll sideways.
+   `clip` (not `hidden`) stops horizontal page scroll without creating
+   a scroll container, so fixed/absolute children (bottom nav, modal
+   wraps, the splash glow) cannot push the page wider than the phone.
+   Every screen below also keeps its own content inside its card, so
+   this is a backstop, not the fix itself. */
+html, body, #root {
+  overflow-x: clip;
+  max-width: 100%;
+}
+/* A replaced element wider than its card (a receipt photo, an avatar
+   URL image) must shrink to the card instead of pushing it wider. */
+img, video, canvas, svg {
+  max-width: 100%;
+}
+
 body {
   margin: 0;
   color: var(--text);
@@ -229,6 +245,10 @@ select option { background-color: var(--surface-2); color: var(--text); }
   align-items: flex-end;
   justify-content: center;
   padding: 0;
+  /* v4.5: a modal panel must never be wider than the phone, even
+     with its border/padding counted (box-sizing below). */
+  overflow-x: clip;
+  box-sizing: border-box;
 }
 @media (min-width: 640px) {
   .mp-modal-wrap { align-items: center; padding: 1.5rem; }
@@ -238,6 +258,8 @@ select option { background-color: var(--surface-2); color: var(--text); }
   display: flex;
   flex-direction: column;
   width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
   max-width: 560px;
   background: var(--surface);
   border: 1px solid var(--border);
@@ -416,11 +438,21 @@ html:not(.theme-light) .text-zinc-500 { color: #9CA3AF !important; }
 /* P1-1: on white surfaces the raw orange is ~2.9:1 — use a dark orange in light theme. */
 .theme-light .mp-brand-fg { color: #C2410C; }
 
-/* Tabular figures stop money columns jittering as digits change. A money
-   amount is one unit and must never wrap or get squeezed into a single
-   stacked-vertical column — see the note above on the "text goes vertical"
-   bug for why a bare min-width: 0 isn't enough on its own. */
-.mp-num { font-variant-numeric: tabular-nums; letter-spacing: -0.01em; white-space: nowrap; }
+/* Tabular figures stop money columns jittering as digits change.
+   v4.5: `white-space: nowrap` is GONE. It was the overflow driver:
+   a large amount in a narrow 3-column cell (Dashboard, Groups totals,
+   AI stats) could not shrink, so it pushed its card wider than the
+   phone. Amounts still stay on one line whenever they fit (there is
+   no space inside "Rs1,234.00" to wrap at); `overflow-wrap: anywhere`
+   only breaks a number that genuinely cannot fit, instead of letting
+   it spill out of its card. Never re-add nowrap here. */
+.mp-num { font-variant-numeric: tabular-nums; letter-spacing: -0.01em; overflow-wrap: anywhere; max-width: 100%; }
+
+/* v4.5: a flex/grid row must never let one long value push the row
+   wider than the screen. Children already default to min-width: 0
+   (above); this keeps any horizontal scroller used on purpose
+   (timeframe chips, quick prompts) inside its own card. */
+.mp-scroll-x { overflow-x: auto; max-width: 100%; min-width: 0; }
 
 /* Truncation helpers for long names in list rows. */
 .mp-clamp-1 { display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical; overflow: hidden; }

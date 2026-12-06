@@ -339,8 +339,8 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
   return (
     <div className="mp-modal-wrap bg-black/75 backdrop-blur-sm animate-in fade-in duration-200">
       <div className={`mp-modal ${isDark ? 'text-zinc-100' : 'text-zinc-900'}`}>
-        <div className="mp-modal-head flex items-center justify-between p-5">
-          <div className="flex items-center gap-2">
+        <div className="mp-modal-head flex items-center justify-between gap-3 p-5">
+          <div className="flex min-w-0 items-center gap-2">
             <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-emerald-500/10 text-emerald-500 font-bold">
               <Plus className="h-4 w-4" />
             </div>

@@ -46,7 +46,7 @@ export const PendingReviewModal: React.FC = () => {
       <div className={`mp-modal ${isDark ? 'text-zinc-100' : 'text-slate-800'}`}>
         {/* Header */}
         <div className="mp-modal-head p-5 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
+          <div className="flex min-w-0 items-center gap-3">
             <div className="h-10 w-10 rounded-2xl bg-amber-500/10 border border-amber-500/20 flex items-center justify-center text-amber-500 font-bold relative">
               <Bell className="h-5 w-5" />
               {pendingTransactions.length > 0 && (

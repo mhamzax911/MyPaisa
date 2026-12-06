@@ -172,7 +172,7 @@ export const AccountsView: React.FC = () => {
           Every bank, wallet and cash balance in one place.
         </p>
         <p className="text-[11px] font-semibold uppercase tracking-wide mp-text-3">Total across all accounts</p>
-        <p className="mp-num mt-1 truncate text-3xl font-extrabold mp-brand-fg">{money(total)}</p>
+        <p className="mp-num mt-1 text-3xl font-extrabold mp-brand-fg [overflow-wrap:anywhere]">{money(total)}</p>
       </div>
 
       {/* Transfer between accounts — e.g. withdraw from a bank into cash */}
@@ -261,7 +261,7 @@ export const AccountsView: React.FC = () => {
                 </span>
                 <span className="mp-clamp-1 text-xs font-semibold mp-text-2">{meta.label}</span>
               </div>
-              <p className="mp-num mt-2 truncate text-lg font-extrabold">{money(subtotal)}</p>
+              <p className="mp-num mt-2 text-lg font-extrabold [overflow-wrap:anywhere]">{money(subtotal)}</p>
               <p className="text-[11px] mp-text-3">{grouped[t].length} account{grouped[t].length === 1 ? '' : 's'}</p>
             </div>
           );
@@ -330,7 +330,7 @@ export const AccountsView: React.FC = () => {
                   </div>
                 ) : (
                   <div className="flex shrink-0 items-center gap-1">
-                    <span className="mp-num mr-1 text-sm font-bold">{money(a.balance)}</span>
+                    <span className="mp-num mr-1 min-w-0 text-sm font-bold [overflow-wrap:anywhere]">{money(a.balance)}</span>
                     <button
                       type="button"
                       onClick={() => setExpandedId(expandedId === a.id ? null : a.id)}

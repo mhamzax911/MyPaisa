@@ -13,6 +13,7 @@ import { BudgetsView } from './components/BudgetsView';
 import { GoalsView } from './components/GoalsView';
 import { BorrowLendView } from './components/BorrowLendView';
 import { GroupsView } from './components/GroupsView';
+import { PersonsView } from './components/PersonsView';
 import { MemoriesView } from './components/MemoriesView';
 import { AiAssistantView } from './components/AiAssistantView';
 import { AnalyticsView } from './components/AnalyticsView';
@@ -131,6 +132,8 @@ const MainContent: React.FC = () => {
         return <BorrowLendView />;
       case 'groups':
         return <GroupsView />;
+      case 'persons':
+        return <PersonsView />;
       case 'memories':
         return <MemoriesView />;
       case 'ai_assistant':

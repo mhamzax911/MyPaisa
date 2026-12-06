@@ -277,7 +277,7 @@ export const DashboardView: React.FC = () => {
             <p className="text-[11px] font-semibold uppercase tracking-wide text-white/75">
               {accounts.length > 0 ? 'Net balance' : 'Available balance'}
             </p>
-            <p className="mp-num mt-0.5 truncate text-[1.9rem] font-extrabold leading-tight text-white sm:text-4xl">
+            <p className="mp-num mt-0.5 text-[1.7rem] font-extrabold leading-tight text-white [overflow-wrap:anywhere] sm:text-4xl">
               {money(heroBalance)}
             </p>
             {accounts.length > 0 && (
@@ -435,7 +435,7 @@ export const DashboardView: React.FC = () => {
                   <div key={t} className="mp-inset p-3">
                     <Icon className="h-3.5 w-3.5 mp-text-3" />
                     <p className="mt-1.5 text-[10px] font-semibold uppercase tracking-wide mp-text-3">{label}</p>
-                    <p className="mp-num truncate text-sm font-extrabold">{money(groupedAccounts[t])}</p>
+                    <p className="mp-num text-sm font-extrabold [overflow-wrap:anywhere]">{money(groupedAccounts[t])}</p>
                   </div>
                 );
               })}
@@ -466,7 +466,7 @@ export const DashboardView: React.FC = () => {
             <TrendingUp className="h-4 w-4 text-emerald-400" />
           </span>
           <p className="mt-3 text-[11px] font-semibold uppercase tracking-wide mp-text-3">Income in</p>
-          <p className="mp-num truncate text-lg font-extrabold text-emerald-400">{money(monthlyIncome)}</p>
+          <p className="mp-num text-lg font-extrabold text-emerald-400 [overflow-wrap:anywhere]">{money(monthlyIncome)}</p>
         </div>
 
         <div className="mp-card p-4">
@@ -474,7 +474,7 @@ export const DashboardView: React.FC = () => {
             <TrendingDown className="h-4 w-4 text-rose-400" />
           </span>
           <p className="mt-3 text-[11px] font-semibold uppercase tracking-wide mp-text-3">Money out</p>
-          <p className="mp-num truncate text-lg font-extrabold text-rose-400">{money(monthlyExpense)}</p>
+          <p className="mp-num text-lg font-extrabold text-rose-400 [overflow-wrap:anywhere]">{money(monthlyExpense)}</p>
         </div>
 
         <div className="mp-card p-4">
@@ -482,7 +482,7 @@ export const DashboardView: React.FC = () => {
             <Wallet className="h-4 w-4 text-amber-400" />
           </span>
           <p className="mt-3 text-[11px] font-semibold uppercase tracking-wide mp-text-3">Net this month</p>
-          <p className={`mp-num truncate text-lg font-extrabold ${monthlyNet >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+          <p className={`mp-num text-lg font-extrabold [overflow-wrap:anywhere] ${monthlyNet >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
             {money(monthlyNet)}
           </p>
         </div>
@@ -492,7 +492,7 @@ export const DashboardView: React.FC = () => {
             <PiggyBank className="h-4 w-4 text-cyan-400" />
           </span>
           <p className="mt-3 text-[11px] font-semibold uppercase tracking-wide mp-text-3">Total saved</p>
-          <p className="mp-num truncate text-lg font-extrabold text-cyan-400">{money(totalSaved)}</p>
+          <p className="mp-num text-lg font-extrabold text-cyan-400 [overflow-wrap:anywhere]">{money(totalSaved)}</p>
         </button>
       </section>
 

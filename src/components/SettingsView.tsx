@@ -710,7 +710,7 @@ export const SettingsView: React.FC = () => {
   return (
     <div className="flex flex-col gap-6 animate-in fade-in duration-300">
       {/* Header */}
-      <div className={`rounded-[2rem] border p-7 shadow-xl ${card}`}>
+      <div className={`rounded-[2rem] border p-5 sm:p-7 shadow-xl ${card}`}>
         <div className="mb-1 flex items-center gap-2">
           <Settings className="h-5 w-5 text-indigo-400" />
           <h2 className={`text-xl font-bold tracking-tight ${heading}`}>Settings &amp; Data Vault</h2>
@@ -765,7 +765,7 @@ export const SettingsView: React.FC = () => {
       )}
 
       {/* Storage health */}
-      <div className={`rounded-[2rem] border p-7 shadow-xl ${card}`}>
+      <div className={`rounded-[2rem] border p-5 sm:p-7 shadow-xl ${card}`}>
         <div className={`mb-4 flex items-center gap-2 border-b pb-3 ${isDark ? 'border-zinc-800' : 'border-slate-200'}`}>
           <Database className="h-4 w-4 text-emerald-400" />
           <h3 className={`text-sm font-bold tracking-tight ${heading}`}>Storage Health</h3>
@@ -826,7 +826,7 @@ export const SettingsView: React.FC = () => {
       </div>
 
       {/* Backup & Email Sync */}
-      <div className={`rounded-[2rem] border p-7 shadow-xl ${card}`}>
+      <div className={`rounded-[2rem] border p-5 sm:p-7 shadow-xl ${card}`}>
         <div className={`mb-4 flex items-center gap-2 border-b pb-3 ${isDark ? 'border-zinc-800' : 'border-slate-200'}`}>
           <Mail className="h-4 w-4 text-emerald-400" />
           <h3 className={`text-sm font-bold tracking-tight ${heading}`}>Backup &amp; Email Sync</h3>
@@ -1060,7 +1060,7 @@ export const SettingsView: React.FC = () => {
       {restoreDiag && <RestoreDiagnosticsPanel diagnostics={restoreDiag} isDark={isDark} />}
 
       {/* Supabase sync — PRIMARY (P3) */}
-      <div className={`rounded-[2rem] border p-7 shadow-xl ${card}`}>
+      <div className={`rounded-[2rem] border p-5 sm:p-7 shadow-xl ${card}`}>
         <div className={`mb-4 flex items-center gap-2 border-b pb-3 ${isDark ? 'border-zinc-800' : 'border-slate-200'}`}>
           <Cloud className="h-4 w-4 text-emerald-400" />
           <h3 className={`text-sm font-bold tracking-tight ${heading}`}>Supabase Sync (sign in on another device)</h3>
@@ -1386,7 +1386,7 @@ export const SettingsView: React.FC = () => {
       </div>
 
       {/* Google Drive sync */}
-      <div className={`rounded-[2rem] border p-7 shadow-xl ${card}`}>
+      <div className={`rounded-[2rem] border p-5 sm:p-7 shadow-xl ${card}`}>
         <div className={`mb-4 flex items-center gap-2 border-b pb-3 ${isDark ? 'border-zinc-800' : 'border-slate-200'}`}>
           <Cloud className="h-4 w-4 text-emerald-400" />
           <h3 className={`text-sm font-bold tracking-tight ${heading}`}>Google Drive Sync (secondary)</h3>
@@ -1549,7 +1549,7 @@ export const SettingsView: React.FC = () => {
 
       <div className="grid grid-cols-1 gap-6 md:grid-cols-2">
         {/* Localisation */}
-        <div className={`flex flex-col gap-4 rounded-[2rem] border p-7 shadow-xl ${card}`}>
+        <div className={`flex flex-col gap-4 rounded-[2rem] border p-5 sm:p-7 shadow-xl ${card}`}>
           <div className={`flex items-center gap-2 border-b pb-3 ${isDark ? 'border-zinc-800' : 'border-slate-200'}`}>
             <Globe className="h-4 w-4 text-emerald-400" />
             <h3 className={`text-sm font-bold tracking-tight ${heading}`}>Currency &amp; Appearance</h3>
@@ -1613,7 +1613,7 @@ export const SettingsView: React.FC = () => {
         </div>
 
         {/* Security */}
-        <div className={`flex flex-col gap-4 rounded-[2rem] border p-7 shadow-xl ${card}`}>
+        <div className={`flex flex-col gap-4 rounded-[2rem] border p-5 sm:p-7 shadow-xl ${card}`}>
           <div className={`flex items-center gap-2 border-b pb-3 ${isDark ? 'border-zinc-800' : 'border-slate-200'}`}>
             <Lock className="h-4 w-4 text-indigo-400" />
             <h3 className={`text-sm font-bold tracking-tight ${heading}`}>App Lock</h3>
@@ -1683,7 +1683,7 @@ export const SettingsView: React.FC = () => {
       </div>
 
       {/* AI Assistant — providers, keys and models (P3) */}
-      <div className={`rounded-[2rem] border p-7 shadow-xl ${card}`}>
+      <div className={`rounded-[2rem] border p-5 sm:p-7 shadow-xl ${card}`}>
         <div className={`mb-4 flex items-center gap-2 border-b pb-3 ${isDark ? 'border-zinc-800' : 'border-slate-200'}`}>
           <Sparkles className="h-4 w-4 text-violet-400" />
           <h3 className={`text-sm font-bold tracking-tight ${heading}`}>AI Assistant</h3>
@@ -1856,7 +1856,7 @@ export const SettingsView: React.FC = () => {
       </div>
 
       {/* Categories */}
-      <div className={`rounded-[2rem] border p-7 shadow-xl ${card}`}>
+      <div className={`rounded-[2rem] border p-5 sm:p-7 shadow-xl ${card}`}>
         <div className={`mb-4 flex items-center gap-2 border-b pb-3 ${isDark ? 'border-zinc-800' : 'border-slate-200'}`}>
           <FileText className="h-4 w-4 text-emerald-400" />
           <h3 className={`text-sm font-bold tracking-tight ${heading}`}>Categories</h3>
@@ -1931,7 +1931,7 @@ export const SettingsView: React.FC = () => {
       </div>
 
       {/* Danger zone */}
-      <div className={`rounded-[2rem] border p-7 shadow-xl ${card}`}>
+      <div className={`rounded-[2rem] border p-5 sm:p-7 shadow-xl ${card}`}>
         <div className={`mb-4 flex items-center gap-2 border-b pb-3 ${isDark ? 'border-zinc-800' : 'border-slate-200'}`}>
           <FileText className="h-4 w-4 text-rose-400" />
           <h3 className={`text-sm font-bold tracking-tight ${heading}`}>Sample Data &amp; Reset</h3>
@@ -1996,7 +1996,7 @@ export const SettingsView: React.FC = () => {
       </div>
 
       {/* Footer */}
-      <div className={`rounded-[2rem] border p-7 text-center ${card}`}>
+      <div className={`rounded-[2rem] border p-5 sm:p-7 text-center ${card}`}>
         <div className="mb-2 flex justify-center">
           <Logo className="h-10 w-10" />
         </div>

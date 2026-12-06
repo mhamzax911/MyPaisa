@@ -13,7 +13,7 @@ import { useModalBack } from '../lib/modalStack';
 
 const fmtDate = (iso: string) => new Date(iso).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
 const todayStr = () => new Date().toISOString().split('T')[0];
-const FIELD = 'w-full rounded-xl border border-zinc-800 bg-zinc-900 px-3.5 py-3 outline-none focus:border-amber-500';
+const FIELD = 'w-full min-w-0 rounded-xl border border-zinc-800 bg-zinc-900 px-3.5 py-3 outline-none focus:border-amber-500';
 
 /**
  * Groups page (v4.4) — groups have their OWN page, like Borrow & Lend.
@@ -481,7 +481,7 @@ export const GroupsView: React.FC = () => {
   if (!activeGroup) {
     return (
       <div className="flex flex-col gap-5">
-        <div className="mp-card p-6">
+        <div className="mp-card p-5">
           <h2 className="text-lg font-bold tracking-tight">Groups</h2>
           <p className="mt-0.5 text-xs mp-text-3">Shared spending, split simply. Tap a group to open it. Group balances are separate from individual borrow/lend records.</p>
         </div>
@@ -500,8 +500,8 @@ export const GroupsView: React.FC = () => {
 
         {showCreate && (
           <form className="mp-card flex flex-col gap-3 p-5" onSubmit={submitCreateGroup}>
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-bold">New group</h3>
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="min-w-0 text-sm font-bold">New group</h3>
               <button type="button" onClick={() => setShowCreate(false)} className="mp-tap flex items-center justify-center rounded-full mp-text-3" aria-label="Cancel">
                 <X className="h-4 w-4" />
               </button>
@@ -590,7 +590,7 @@ export const GroupsView: React.FC = () => {
                         {g.periodLabel ? ` · ${g.periodLabel}` : ''}
                       </p>
                     </div>
-                    <span className="mp-num shrink-0 text-sm font-bold">
+                    <span className="mp-num shrink-0 text-right text-sm font-bold [overflow-wrap:anywhere]">
                       {cur}
                       {total.toLocaleString()}
                     </span>
@@ -637,7 +637,7 @@ export const GroupsView: React.FC = () => {
               setEqualMsg('');
               setCustomMsg('');
             }}
-            className={`mp-tap rounded-2xl px-3 py-5 text-sm font-extrabold ${mode === 'equal' ? 'mp-brand-bg' : 'mp-card'}`}
+            className={`mp-tap flex min-h-[96px] flex-col items-center justify-center rounded-2xl px-3 py-5 text-center text-sm font-extrabold ${mode === 'equal' ? 'mp-brand-bg' : 'mp-card'}`}
             style={mode === 'equal' ? { color: 'var(--brand-ink)' } : undefined}
             aria-pressed={mode === 'equal'}
           >
@@ -651,7 +651,7 @@ export const GroupsView: React.FC = () => {
               setEqualMsg('');
               setCustomMsg('');
             }}
-            className={`mp-tap rounded-2xl px-3 py-5 text-sm font-extrabold ${mode === 'custom' ? 'mp-brand-bg' : 'mp-card'}`}
+            className={`mp-tap flex min-h-[96px] flex-col items-center justify-center rounded-2xl px-3 py-5 text-center text-sm font-extrabold ${mode === 'custom' ? 'mp-brand-bg' : 'mp-card'}`}
             style={mode === 'custom' ? { color: 'var(--brand-ink)' } : undefined}
             aria-pressed={mode === 'custom'}
           >
@@ -691,8 +691,8 @@ export const GroupsView: React.FC = () => {
             <input type="date" value={equalDate} onChange={(e) => setEqualDate(e.target.value)} className={FIELD} />
           </div>
           <div>
-            <div className="mb-1 flex items-center justify-between">
-              <label className="text-xs font-semibold mp-text-2">Members ({equalSelected.size} sharing)</label>
+            <div className="mb-1 flex items-center justify-between gap-2">
+              <label className="min-w-0 text-xs font-semibold mp-text-2">Members ({equalSelected.size} sharing)</label>
               <button type="button" onClick={() => setEqualSelected(new Set(members.map((m) => m.id)))} className="text-[11px] font-bold mp-brand-fg">
                 Tick all
               </button>
@@ -842,30 +842,30 @@ export const GroupsView: React.FC = () => {
 
       {/* Totals + per-person totals (below the two choices). */}
       {summary && (
-        <div className="mp-card p-6">
+        <div className="mp-card p-5">
           <span className="text-xs font-semibold uppercase tracking-wide mp-text-3">Total group spending</span>
-          <p className="mp-num mt-1 text-3xl font-extrabold">
+          <p className="mp-num mt-1 text-[1.7rem] font-extrabold leading-tight [overflow-wrap:anywhere] sm:text-3xl">
             {cur}
             {summary.groupTotal.toLocaleString()}
           </p>
           <div className="mt-4 grid grid-cols-3 gap-2.5">
-            <div className="mp-inset p-3">
+            <div className="mp-inset min-w-0 p-3">
               <span className="block text-[11px] font-semibold uppercase mp-text-3">Total owed</span>
-              <span className="mp-num text-sm font-bold">
+              <span className="mp-num block text-sm font-bold [overflow-wrap:anywhere]">
                 {cur}
                 {summary.groupTotal.toLocaleString()}
               </span>
             </div>
-            <div className="mp-inset p-3">
+            <div className="mp-inset min-w-0 p-3">
               <span className="block text-[11px] font-semibold uppercase mp-text-3">Total paid</span>
-              <span className="mp-num text-sm font-bold">
+              <span className="mp-num block text-sm font-bold [overflow-wrap:anywhere]">
                 {cur}
                 {summary.groupPaid.toLocaleString()}
               </span>
             </div>
-            <div className="mp-inset p-3">
+            <div className="mp-inset min-w-0 p-3">
               <span className="block text-[11px] font-semibold uppercase mp-text-3">Total pending</span>
-              <span className="mp-num text-sm font-bold">
+              <span className="mp-num block text-sm font-bold [overflow-wrap:anywhere]">
                 {cur}
                 {summary.groupPending.toLocaleString()}
               </span>
@@ -899,7 +899,7 @@ export const GroupsView: React.FC = () => {
                     <span className={`mp-num font-bold ${r.pending > 0.005 ? 'text-rose-400' : r.pending < -0.005 ? 'text-emerald-400' : 'mp-text-3'}`}>{pendingLabel(r.pending, cur)}</span>
                   </span>
                 </button>
-                <button type="button" onClick={() => void shareMemberRecord(r.id)} className="flex shrink-0 items-center gap-1 px-2 py-2 text-[11px] font-bold mp-brand-fg" aria-label={`Share ${r.name}'s record`}>
+                <button type="button" onClick={() => void shareMemberRecord(r.id)} className="flex min-h-[44px] shrink-0 items-center gap-1 px-2 py-2 text-[11px] font-bold mp-brand-fg" aria-label={`Share ${r.name}'s record`}>
                   <Share2 className="h-3 w-3" /> Share
                 </button>
               </div>
@@ -979,7 +979,7 @@ export const GroupsView: React.FC = () => {
                     </div>
                   )}
                 </div>
-                <span className="mp-num shrink-0 text-sm font-bold">
+                <span className="mp-num shrink-0 text-right text-sm font-bold [overflow-wrap:anywhere]">
                   {cur}
                   {x.totalAmount.toLocaleString()}
                 </span>
@@ -997,8 +997,8 @@ export const GroupsView: React.FC = () => {
             {dailyTotals.map((d) => (
               <div key={d.date} className="mp-inset p-3">
                 <div className="flex items-center justify-between gap-2 text-xs">
-                  <span className="font-bold">{fmtDate(new Date(`${d.date}T12:00:00`).toISOString())}</span>
-                  <span className="mp-num font-bold">
+                  <span className="min-w-0 font-bold">{fmtDate(new Date(`${d.date}T12:00:00`).toISOString())}</span>
+                  <span className="mp-num shrink-0 text-right font-bold [overflow-wrap:anywhere]">
                     {cur}
                     {d.total.toLocaleString()}
                   </span>
@@ -1035,7 +1035,7 @@ export const GroupsView: React.FC = () => {
 
       {/* Secondary machinery — behind one plain section, off the first screen. */}
       <div className="mp-card p-5">
-        <button type="button" onClick={() => setShowMore((v) => !v)} className="flex w-full items-center justify-between gap-2 text-left" aria-expanded={showMore}>
+        <button type="button" onClick={() => setShowMore((v) => !v)} className="flex min-h-[44px] w-full items-center justify-between gap-2 text-left" aria-expanded={showMore}>
           <span>
             <span className="block text-sm font-bold">More options</span>
             <span className="block text-[11px] mp-text-3">Record payment · Who pays whom · Share · Members · Start a new month</span>
@@ -1054,7 +1054,7 @@ export const GroupsView: React.FC = () => {
                       {s.amount.toLocaleString()}
                     </p>
                     {!archived && (
-                      <button type="button" onClick={() => prefillSettlement(s.fromId, s.toId, s.amount)} className="shrink-0 rounded-lg border border-zinc-800 px-2 py-1 text-[11px] font-bold mp-brand-fg">
+                      <button type="button" onClick={() => prefillSettlement(s.fromId, s.toId, s.amount)} className="shrink-0 rounded-lg border border-zinc-800 px-2 py-2 text-[11px] font-bold mp-brand-fg">
                         Record payment
                       </button>
                     )}
@@ -1141,7 +1141,7 @@ export const GroupsView: React.FC = () => {
                 <p className="mb-2 text-[11px] font-bold uppercase mp-text-3">Payment history</p>
                 {summary.paymentHistory.map((h) => (
                   <div key={h.id} className="flex items-center justify-between gap-2 py-0.5">
-                    <p className="text-xs mp-text-2">
+                    <p className="min-w-0 break-words text-xs mp-text-2">
                       {fmtDate(h.date)} —{' '}
                       {h.kind === 'payment' ? (
                         <>
@@ -1159,7 +1159,7 @@ export const GroupsView: React.FC = () => {
                     {!archived && (
                       <span className="flex shrink-0 gap-2">
                         {h.kind === 'payment' && (
-                          <button type="button" onClick={() => startEditPayment(h)} className="text-[11px] font-bold mp-text-2" aria-label="Edit payment">
+                          <button type="button" onClick={() => startEditPayment(h)} className="px-1 py-2 text-[11px] font-bold mp-text-2" aria-label="Edit payment">
                             Edit
                           </button>
                         )}
@@ -1169,7 +1169,7 @@ export const GroupsView: React.FC = () => {
                             if (h.kind === 'payment') setConfirmDeletePaymentId(h.id);
                             else setConfirmDeleteSettlementId(h.id);
                           }}
-                          className="text-[11px] font-bold text-rose-400"
+                          className="px-1 py-2 text-[11px] font-bold text-rose-400"
                           aria-label="Delete recorded payment"
                         >
                           Delete
@@ -1187,8 +1187,8 @@ export const GroupsView: React.FC = () => {
               {shareMsg && <p className="text-xs font-semibold text-emerald-400">{shareMsg}</p>}
             </div>
             <div>
-              <div className="mb-3 flex items-center justify-between">
-                <h3 className="text-sm font-bold">Members</h3>
+              <div className="mb-3 flex items-center justify-between gap-2">
+                <h3 className="min-w-0 text-sm font-bold">Members</h3>
                 {!archived && (
                   <button
                     type="button"
@@ -1226,7 +1226,7 @@ export const GroupsView: React.FC = () => {
               <div className="flex flex-col gap-2">
                 {[...members, ...removedMembers].map((m) => (
                   <div key={m.id} className="flex items-center justify-between gap-2 text-sm">
-                    <span className={m.removed ? 'mp-text-3 line-through' : 'font-semibold'}>
+                    <span className={`min-w-0 truncate ${m.removed ? 'mp-text-3 line-through' : 'font-semibold'}`}>
                       {m.name}
                       {m.removed ? ' (removed)' : ''}
                     </span>
@@ -1238,7 +1238,7 @@ export const GroupsView: React.FC = () => {
                           setGroupError(res.ok ? '' : res.message);
                           if (res.ok) setEqualSelected((prev) => { const next = new Set(prev); next.delete(m.id); return next; });
                         }}
-                        className="text-[11px] font-bold text-rose-400"
+                        className="shrink-0 px-1 py-2 text-[11px] font-bold text-rose-400"
                       >
                         Remove
                       </button>

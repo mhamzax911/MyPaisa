@@ -76,8 +76,8 @@ export const AccountSetupModal: React.FC = () => {
   return (
     <div className="mp-modal-wrap bg-black/75 backdrop-blur-sm animate-in fade-in duration-200">
       <div className="mp-modal mp-text">
-        <div className="mp-modal-head flex items-center justify-between p-5">
-          <div>
+        <div className="mp-modal-head flex items-center justify-between gap-3 p-5">
+          <div className="min-w-0">
             <h3 className="text-base font-bold">Let's set up your money</h3>
             <p className="text-[11px] mp-text-3 mt-0.5">Step {step + 1} of 3</p>
           </div>

@@ -104,7 +104,7 @@ function WalletPicker({
  * anyone" summary (real local numbers; live only with a configured
  * provider, otherwise the plain summary — never invented data).
  */
-function PersonAllRecords({
+export function PersonAllRecords({
   personId,
   personAggregateFor,
   personNameOf,
@@ -128,7 +128,7 @@ function PersonAllRecords({
   /** v4.4: group totals land on the Groups page (group detail moved out of this view). */
   onOpenGroup?: (groupId: string) => void;
 }) {
-  const [moduleFilter, setModuleFilter] = useState<'all' | 'entries' | 'transactions' | 'groups' | 'settlements'>('all');
+  const [moduleFilter, setModuleFilter] = useState<'all' | 'entries' | 'transactions' | 'groups' | 'settlements' | 'payments'>('all');
   const [exportMsg, setExportMsg] = useState('');
   const agg = personAggregateFor(personId);
   if (!agg) return null;
@@ -175,6 +175,7 @@ function PersonAllRecords({
             ['transactions', `Transactions (${agg.transactions.length})`],
             ['groups', `Groups (${agg.groupRecords.length})`],
             ['settlements', `Settlements (${agg.settlements.length})`],
+            ['payments', `Group payments (${agg.groupPayments.length})`],
           ] as const
         ).map(([key, label]) => (
           <button
@@ -188,47 +189,87 @@ function PersonAllRecords({
           </button>
         ))}
       </div>
-      <p className="mb-3 text-xs mp-text-3">
-        Net {cur}
-        {Math.abs(agg.net).toLocaleString()} · Group share {cur}
-        {agg.groupTotals.share.toLocaleString()} / paid {cur}
-        {agg.groupTotals.paid.toLocaleString()} · Settlements paid {cur}
-        {agg.settlementTotals.paidOut.toLocaleString()} / received {cur}
-        {agg.settlementTotals.received.toLocaleString()}
-      </p>
+      <div className="mb-3 grid grid-cols-2 gap-2 text-xs">
+        <div className="mp-inset p-3">
+          <span className="block text-[11px] font-semibold uppercase mp-text-3">Records</span>
+          <span className="font-bold">{agg.totalRecordCount} records</span>
+          <span className="block mp-text-3">Total amount {cur}{agg.recordTotal.toLocaleString()}</span>
+        </div>
+        <div className="mp-inset p-3">
+          <span className="block text-[11px] font-semibold uppercase mp-text-3">Borrow &amp; lend balance</span>
+          <span className="font-bold">
+            {Math.abs(agg.net) < 0.005 ? 'Settled' : agg.net > 0 ? `${agg.person.name} owes you ${cur}${agg.net.toLocaleString()}` : `You owe ${agg.person.name} ${cur}${Math.abs(agg.net).toLocaleString()}`}
+          </span>
+          <span className="block mp-text-3">Lent {cur}{agg.entryTotals.lent.toLocaleString()} · Borrowed {cur}{agg.entryTotals.borrowed.toLocaleString()} · Repaid {cur}{agg.entryTotals.repayment.toLocaleString()} · Waived {cur}{agg.entryTotals.waived.toLocaleString()}</span>
+        </div>
+        <div className="mp-inset p-3">
+          <span className="block text-[11px] font-semibold uppercase mp-text-3">Groups — paid / pending / credit</span>
+          <span className="font-bold">Paid {cur}{agg.groupTotals.paid.toLocaleString()}</span>
+          <span className="block mp-text-3">
+            Share {cur}{agg.groupTotals.share.toLocaleString()} · Pending {cur}{agg.groupPendingTotal.toLocaleString()}
+            {agg.groupCreditTotal > 0.005 ? ` · Credit ${cur}${agg.groupCreditTotal.toLocaleString()} (paid extra)` : ''}
+          </span>
+        </div>
+        <div className="mp-inset p-3">
+          <span className="block text-[11px] font-semibold uppercase mp-text-3">Group pot payments</span>
+          <span className="font-bold">{agg.paymentTotals.count} payment{agg.paymentTotals.count === 1 ? '' : 's'} · {cur}{agg.paymentTotals.paidToPot.toLocaleString()}</span>
+          <span className="block mp-text-3">Settlements paid out {cur}{agg.settlementTotals.paidOut.toLocaleString()} · received {cur}{agg.settlementTotals.received.toLocaleString()}</span>
+        </div>
+      </div>
+      {agg.perGroup.length > 0 && (
+        <div className="mb-3">
+          <p className="mb-1.5 text-[11px] font-bold uppercase mp-text-3">Per group</p>
+          <div className="flex flex-col gap-1.5">
+            {agg.perGroup.map((r) => (
+              <div key={r.groupId} className="mp-inset p-3 text-xs">
+                <p className="font-bold">
+                  {r.groupName}
+                  {r.archived ? ' (archived)' : ''}
+                  {r.isRemovedMember ? ' · removed member' : ''}
+                </p>
+                <p className="mt-0.5 mp-text-2">
+                  Share {cur}{r.share.toLocaleString()} · Paid {cur}{r.paid.toLocaleString()} ·{' '}
+                  {Math.abs(r.pending) < 0.005 ? 'Settled' : r.pending > 0 ? `Pending ${cur}${r.pending.toLocaleString()}` : `Credit ${cur}${r.credit.toLocaleString()} (paid extra)`}
+                  {' · '}{r.expenseCount} record{r.expenseCount === 1 ? '' : 's'}
+                  {r.paymentTotal > 0 ? ` · Pot payments ${cur}${r.paymentTotal.toLocaleString()}` : ''}
+                </p>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+      <p className="mb-2 text-[11px] font-bold uppercase mp-text-3">All records — newest first (when · where · how · amount)</p>
       <div className="flex flex-col gap-2 text-xs">
-        {show('entries') &&
-          agg.entries.map((e) => (
-            <p key={e.id} className="mp-text-2">
-              {fmtDate(e.date)} · Borrow/lend · {e.kind} {cur}
-              {e.amount.toLocaleString()}
-              {e.notes ? ` — ${e.notes}` : ''}
-            </p>
-          ))}
-        {show('transactions') &&
-          agg.transactions.map((t) => (
-            <p key={t.id} className="mp-text-2">
-              {fmtDate(t.date)} · {t.type} · {t.title} {cur}
-              {t.amount.toLocaleString()}
-            </p>
-          ))}
-        {show('groups') &&
-          agg.groupRecords.map((r) => (
-            <p key={r.expense.id} className="mp-text-2">
-              {fmtDate(r.expense.date)} · Group {r.group.name} · {r.expense.description} — share {cur}
-              {r.share.toLocaleString()}, paid {cur}
-              {r.paid.toLocaleString()}
-              {r.isPayer ? ' (payer)' : ''}
-            </p>
-          ))}
-        {show('settlements') &&
-          agg.settlements.map((st, i) => (
-            <p key={i} className="mp-text-2">
-              {fmtDate(st.date)} · Settlement · {personNameOf(st.fromPersonId)} paid {personNameOf(st.toPersonId)} {cur}
-              {st.amount.toLocaleString()} ({st.group.name})
-            </p>
+        {agg.timeline
+          .filter((r) => {
+            if (moduleFilter === 'all') return true;
+            if (moduleFilter === 'entries') return r.whereKind === 'entry';
+            if (moduleFilter === 'transactions') return r.whereKind === 'transaction';
+            if (moduleFilter === 'groups') return r.whereKind === 'group';
+            if (moduleFilter === 'settlements') return r.whereKind === 'settlement';
+            return r.whereKind === 'payment';
+          })
+          .map((r) => (
+            <div key={`${r.whereKind}-${r.id}`} className="flex items-start justify-between gap-3">
+              <p className="min-w-0 break-words mp-text-2">
+                {fmtDate(r.date)} · {r.where} · {r.how}
+                {r.detail ? ` — ${r.detail}` : ''}
+                {r.hidden ? ' · Hidden from History' : ''}
+              </p>
+              <span className="mp-num shrink-0 text-right font-bold [overflow-wrap:anywhere]">
+                {cur}
+                {r.amount.toLocaleString()}
+              </span>
+            </div>
           ))}
         {agg.totalRecordCount === 0 && <p className="mp-text-3">No records for this person yet.</p>}
+        {show('entries') && agg.entries.length > 0 && (
+          <p className="mp-text-3">
+            {agg.entries.filter((e) => !isIncludedInHistory(e)).length > 0
+              ? `${agg.entries.filter((e) => !isIncludedInHistory(e)).length} borrow/lend record(s) are hidden from History (Add to history off) — the balance above still includes them.`
+              : ''}
+          </p>
+        )}
       </div>
       <div className="mt-3 flex flex-wrap gap-2">
         <button type="button" onClick={() => void doExport('text')} className="rounded-xl border border-zinc-800 px-3 py-2 text-[11px] font-bold">

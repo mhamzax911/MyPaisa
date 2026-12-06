@@ -18,7 +18,7 @@
  *  5. Payment / pending / share / month-cycle still correct on top
  *     of v4.4-built records (partial + overpayment/credit).
  *  6. Legacy v4.2/v4.3 group data loads unchanged (normalisation only).
- *  7. Version + workflow pins for 4.4.0 / 44000 in both jobs.
+ *  7. Version + workflow pins for 4.5.0 / 45000 in both jobs.
  *  8. Hook-order shape of the new page (no hook after the first
  *     conditional branch — the v4.3 crash pattern).
  */
@@ -249,14 +249,14 @@ function main(): void {
 
   // --- 7. Version + workflow pins ---
   console.log('v4.4 checks: version + workflow');
-  check('APP_VERSION is 4.4.0', APP_VERSION === '4.4.0', APP_VERSION);
+  check('APP_VERSION is 4.5.0', APP_VERSION === '4.5.0', APP_VERSION);
   const pkg = JSON.parse(src('package.json')) as { version?: string };
-  check('package.json version is 4.4.0', pkg.version === '4.4.0', String(pkg.version));
+  check('package.json version is 4.5.0', pkg.version === '4.5.0', String(pkg.version));
   const wf = src('.github/workflows/build-apk.yml');
   const debugJob = wf.split('release-apk:')[0];
   const releaseJob = wf.split('release-apk:')[1] ?? '';
-  check('debug job pins versionCode 44000 / versionName 4.4.0', debugJob.includes('versionCode 44000') && debugJob.includes('versionName "4.4.0"'));
-  check('release job pins versionCode 44000 / versionName 4.4.0', releaseJob.includes('versionCode 44000') && releaseJob.includes('versionName "4.4.0"'));
+  check('debug job pins versionCode 45000 / versionName 4.5.0', debugJob.includes('versionCode 45000') && debugJob.includes('versionName "4.5.0"'));
+  check('release job pins versionCode 45000 / versionName 4.5.0', releaseJob.includes('versionCode 45000') && releaseJob.includes('versionName "4.5.0"'));
   check('no old version pins remain in the workflow', !wf.includes('43100') && !wf.includes('4.3.1'));
   check('workflow sed pattern matches Capacitor 8 defaults (versionCode 1 / "1.0" comment)', wf.includes('versionCode 1') && wf.includes('versionName "1.0"'));
   check('workflow keeps JDK 21 (temurin) in both jobs', (wf.match(/distribution: 'temurin'/g) ?? []).length === 2 && (wf.match(/java-version: '21'/g) ?? []).length === 2);

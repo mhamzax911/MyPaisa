@@ -203,9 +203,9 @@ export const AnalyticsView: React.FC = () => {
       <div className={`flex flex-col lg:flex-row lg:items-center justify-between gap-4 p-6 rounded-[2rem] border shadow-xl transition-colors ${
         isDark ? 'bg-[#131316] border-zinc-800' : 'bg-white border-zinc-200'
       }`}>
-        <div>
+        <div className="min-w-0">
           <div className="flex items-center gap-2 mb-1">
-            <BarChart3 className="h-5 w-5 text-indigo-500" />
+            <BarChart3 className="h-5 w-5 shrink-0 text-indigo-500" />
             <h2 className={`text-xl font-bold tracking-tight ${isDark ? 'text-white' : 'text-zinc-900'}`}>
               Financial Analytics & Reports
             </h2>
@@ -217,7 +217,7 @@ export const AnalyticsView: React.FC = () => {
 
         {/* Timeframe selector & Export buttons */}
         <div className="flex flex-wrap items-center gap-2">
-          <div className={`flex items-center gap-0.5 overflow-x-auto rounded-2xl p-1 border ${isDark ? 'bg-zinc-900 border-zinc-800' : 'bg-zinc-100 border-zinc-200'}`}>
+          <div className={`mp-scroll-x flex items-center gap-0.5 rounded-2xl p-1 border ${isDark ? 'bg-zinc-900 border-zinc-800' : 'bg-zinc-100 border-zinc-200'}`}>
             {(['daily', 'weekly', 'monthly', 'yearly', 'all'] as const).map((tf) => (
               <button
                 key={tf}
@@ -240,7 +240,7 @@ export const AnalyticsView: React.FC = () => {
       {/* ===================== STATEMENT EXPORT ===================== */}
       <section
         id="statement-export"
-        className={`rounded-[2rem] border p-7 shadow-xl ${
+        className={`rounded-[2rem] border p-5 sm:p-7 shadow-xl ${
           isDark ? 'bg-[#131316] border-zinc-800' : 'bg-white border-zinc-200 shadow-xs'
         }`}
       >
@@ -399,7 +399,7 @@ export const AnalyticsView: React.FC = () => {
       </section>
 
       {/* ===================== YOUR FINANCIAL SITUATION ===================== */}
-      <div className={`rounded-[2rem] border p-7 shadow-xl ${
+      <div className={`rounded-[2rem] border p-5 sm:p-7 shadow-xl ${
         isDark ? 'bg-[#131316] border-zinc-800' : 'bg-white border-zinc-200 shadow-xs'
       }`}>
         <div className="flex items-center gap-2 mb-1">
@@ -417,7 +417,7 @@ export const AnalyticsView: React.FC = () => {
             <span className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wide mp-text-3">
               <Wallet className="h-3.5 w-3.5" /> Current balance
             </span>
-            <p className="mp-num mt-1.5 truncate text-xl font-extrabold">{money(currentBalance)}</p>
+            <p className="mp-num mt-1.5 text-xl font-extrabold [overflow-wrap:anywhere]">{money(currentBalance)}</p>
             {accounts.length > 0 && <p className="text-[10px] mp-text-3 mt-0.5">Across {accounts.length} account{accounts.length === 1 ? '' : 's'}</p>}
           </div>
 
@@ -425,7 +425,7 @@ export const AnalyticsView: React.FC = () => {
             <span className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wide mp-text-3">
               <HandCoins className="h-3.5 w-3.5" /> You'll receive
             </span>
-            <p className="mp-num mt-1.5 truncate text-xl font-extrabold text-emerald-500">{money(totalLent)}</p>
+            <p className="mp-num mt-1.5 text-xl font-extrabold text-emerald-500 [overflow-wrap:anywhere]">{money(totalLent)}</p>
             <p className="text-[10px] mp-text-3 mt-0.5">Money lent out, unpaid</p>
           </div>
 
@@ -433,7 +433,7 @@ export const AnalyticsView: React.FC = () => {
             <span className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wide mp-text-3">
               <Landmark className="h-3.5 w-3.5" /> You owe
             </span>
-            <p className="mp-num mt-1.5 truncate text-xl font-extrabold text-rose-500">{money(totalBorrowed)}</p>
+            <p className="mp-num mt-1.5 text-xl font-extrabold text-rose-500 [overflow-wrap:anywhere]">{money(totalBorrowed)}</p>
             <p className="text-[10px] mp-text-3 mt-0.5">Borrowed, still unpaid</p>
           </div>
 
@@ -441,7 +441,7 @@ export const AnalyticsView: React.FC = () => {
             <span className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wide mp-text-3">
               <ReceiptText className="h-3.5 w-3.5" /> Fixed bills left
             </span>
-            <p className="mp-num mt-1.5 truncate text-xl font-extrabold text-amber-500">{money(unpaidFixedAmount)}</p>
+            <p className="mp-num mt-1.5 text-xl font-extrabold text-amber-500 [overflow-wrap:anywhere]">{money(unpaidFixedAmount)}</p>
             <p className="text-[10px] mp-text-3 mt-0.5">
               {unpaidFixedCount} of {fixedObligations.length} unpaid this month
             </p>
@@ -453,7 +453,7 @@ export const AnalyticsView: React.FC = () => {
             <Scale className="h-4 w-4 text-violet-400" />
             <span className="text-xs font-bold uppercase tracking-wide text-violet-400">Bottom line</span>
           </div>
-          <p className={`mp-num text-2xl font-extrabold ${bottomLine >= 0 ? (isDark ? 'text-white' : 'text-zinc-900') : 'text-rose-500'}`}>
+          <p className={`mp-num block text-2xl font-extrabold [overflow-wrap:anywhere] ${bottomLine >= 0 ? (isDark ? 'text-white' : 'text-zinc-900') : 'text-rose-500'}`}>
             {money(bottomLine)}
           </p>
           <p className="text-[11px] mp-text-3 mt-1.5">
@@ -487,7 +487,7 @@ export const AnalyticsView: React.FC = () => {
 
       {/* Metric Cards Row */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
-        <div className={`rounded-[2rem] p-7 border shadow-xl ${
+        <div className={`rounded-[2rem] p-5 sm:p-7 border shadow-xl ${
           isDark ? 'bg-[#131316] border-zinc-800' : 'bg-white border-zinc-200 shadow-xs'
         }`}>
           <div className="flex items-center justify-between mb-3">
@@ -495,13 +495,13 @@ export const AnalyticsView: React.FC = () => {
               <ArrowUpRight className="h-4 w-4" /> Earned Income ({timeframe})
             </div>
           </div>
-          <span className={`text-3xl font-extrabold tracking-tight ${isDark ? 'text-white' : 'text-zinc-900'}`}>
+          <span className={`mp-num block text-[1.7rem] font-extrabold tracking-tight [overflow-wrap:anywhere] sm:text-3xl ${isDark ? 'text-white' : 'text-zinc-900'}`}>
             {userProfile.currencySymbol}
             {periodIncome.toLocaleString(undefined, { minimumFractionDigits: 2 })}
           </span>
         </div>
 
-        <div className={`rounded-[2rem] p-7 border shadow-xl ${
+        <div className={`rounded-[2rem] p-5 sm:p-7 border shadow-xl ${
           isDark ? 'bg-[#131316] border-zinc-800' : 'bg-white border-zinc-200 shadow-xs'
         }`}>
           <div className="flex items-center justify-between mb-3">
@@ -509,13 +509,13 @@ export const AnalyticsView: React.FC = () => {
               <ArrowDownRight className="h-4 w-4" /> Outflow Expenses ({timeframe})
             </div>
           </div>
-          <span className={`text-3xl font-extrabold tracking-tight ${isDark ? 'text-white' : 'text-zinc-900'}`}>
+          <span className={`mp-num block text-[1.7rem] font-extrabold tracking-tight [overflow-wrap:anywhere] sm:text-3xl ${isDark ? 'text-white' : 'text-zinc-900'}`}>
             {userProfile.currencySymbol}
             {periodExpense.toLocaleString(undefined, { minimumFractionDigits: 2 })}
           </span>
         </div>
 
-        <div className={`rounded-[2rem] p-7 border shadow-xl ${
+        <div className={`rounded-[2rem] p-5 sm:p-7 border shadow-xl ${
           isDark ? 'bg-[#131316] border-zinc-800' : 'bg-white border-zinc-200 shadow-xs'
         }`}>
           <div className="flex items-center justify-between mb-3">
@@ -523,7 +523,7 @@ export const AnalyticsView: React.FC = () => {
               <Wallet className="h-4 w-4" /> Net Surplus ({timeframe})
             </div>
           </div>
-          <span className={`text-3xl font-extrabold tracking-tight ${isDark ? 'text-white' : 'text-zinc-900'}`}>
+          <span className={`mp-num block text-[1.7rem] font-extrabold tracking-tight [overflow-wrap:anywhere] sm:text-3xl ${isDark ? 'text-white' : 'text-zinc-900'}`}>
             {userProfile.currencySymbol}
             {(periodIncome - periodExpense).toLocaleString(undefined, { minimumFractionDigits: 2 })}
           </span>
@@ -531,7 +531,7 @@ export const AnalyticsView: React.FC = () => {
       </div>
 
       {/* Category Breakdown Bar Chart */}
-      <div className={`rounded-[2rem] border p-7 shadow-xl ${
+      <div className={`rounded-[2rem] border p-5 sm:p-7 shadow-xl ${
         isDark ? 'bg-[#131316] border-zinc-800' : 'bg-white border-zinc-200 shadow-xs'
       }`}>
         <div className="flex items-center justify-between mb-6">
@@ -581,7 +581,7 @@ export const AnalyticsView: React.FC = () => {
       </div>
 
       {/* Payment Method Breakdown */}
-      <div className={`rounded-[2rem] border p-7 shadow-xl ${
+      <div className={`rounded-[2rem] border p-5 sm:p-7 shadow-xl ${
         isDark ? 'bg-[#131316] border-zinc-800' : 'bg-white border-zinc-200 shadow-xs'
       }`}>
         <h3 className={`text-base font-bold tracking-tight mb-4 ${isDark ? 'text-white' : 'text-zinc-900'}`}>
