@@ -15,18 +15,26 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+      - uses: android-actions/setup-android@v3
       - uses: actions/download-artifact@v4
         with:
           name: My Paisa-release
           run-id: '47707731367'
           github-token: ${{ secrets.GITHUB_TOKEN }}
           path: apk-artifact
-      - name: Print signing certificate fingerprints
+      - name: Verify APK with apksigner and print fingerprints
         run: |
           set -euo pipefail
           find apk-artifact -type f | sort
-          APK=$(find apk-artifact -name '*.apk' | head -n 1)
+          APK=$(find apk-artifact -path '*apk/release/*.apk' | head -n 1)
           test -n "$APK"
           ls -lh "$APK"
           sha256sum "$APK"
-          keytool -printcert -jarfile "$APK"
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          ls "$ANDROID_HOME/build-tools/" || true
+          yes | sdkmanager "build-tools;34.0.0" "platforms;android-34" || true
+          APKSIGNER="$ANDROID_HOME/build-tools/34.0.0/apksigner"
+          test -x "$APKSIGNER"
+          "$APKSIGNER" verify --print-certs --verbose "$APK"
+          "$APKSIGNER" verify "$APK"
+          echo "APKSIGNER_VERIFY_OK"
