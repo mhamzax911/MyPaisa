@@ -223,6 +223,10 @@ interface FinancialContextType {
   requestedPersonId: string | null;
   openPersonDetail: (personId: string) => void;
   clearRequestedPerson: () => void;
+  /** Group id a view asked to open (person detail → Groups page). GroupsView consumes it. v4.4: group detail moved out of BorrowLendView, so group deep links land on the Groups tab. */
+  requestedGroupId: string | null;
+  openGroupDetail: (groupId: string) => void;
+  clearRequestedGroup: () => void;
   /** Pop the tab stack to the previous tab. False when already at the root (Dashboard). */
   goBack: () => boolean;
   /** True when the tab stack has somewhere to go back to. */
@@ -565,6 +569,13 @@ export const FinancialProvider: React.FC<{ children: ReactNode }> = ({ children 
     navigateTo('borrow_lend');
   }, [navigateTo]);
   const clearRequestedPerson = useCallback(() => setRequestedPersonId(null), []);
+  // Group detail requested from another view (person detail → Groups page, v4.4).
+  const [requestedGroupId, setRequestedGroupId] = useState<string | null>(null);
+  const openGroupDetail = useCallback((groupId: string) => {
+    setRequestedGroupId(groupId);
+    navigateTo('groups');
+  }, [navigateTo]);
+  const clearRequestedGroup = useCallback(() => setRequestedGroupId(null), []);
 
   // AI State
   const [aiInsight, setAiInsight] = useState<AiInsight | null>(null);
@@ -4017,6 +4028,9 @@ Rules:
         requestedPersonId,
         openPersonDetail,
         clearRequestedPerson,
+        requestedGroupId,
+        openGroupDetail,
+        clearRequestedGroup,
       }}
     >
       {children}

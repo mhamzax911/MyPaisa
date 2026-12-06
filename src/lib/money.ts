@@ -316,6 +316,30 @@ export function equalSplit(total: number, memberIds: string[]): GroupSplitLike[]
   }));
 }
 
+/**
+ * Equal split for the v4.4 Groups page (first-remainder rule, documented
+ * and deterministic): the total is converted to whole cents once, every
+ * member gets the same whole-cent base share, and the leftover cents
+ * (always fewer than the number of members) go ONE CENT EACH to the
+ * FIRST members in the order given — never to the last member, and
+ * never spread by rounding. Splits always sum to the entered total
+ * exactly (to the cent). Example: 100 over 3 members -> 33.34, 33.33,
+ * 33.33. This is intentionally different from equalSplit (last head
+ * absorbs rounding); legacy forms keep equalSplit unchanged.
+ */
+export function equalSplitFirstRemainder(total: number, memberIds: string[]): GroupSplitLike[] {
+  const n = memberIds.length;
+  if (n === 0) return [];
+  const totalCents = Math.max(0, Math.round(round2(total) * 100));
+  const base = Math.floor(totalCents / n);
+  const remainder = totalCents - base * n;
+  return memberIds.map((personId, i) => ({
+    personId,
+    amount: round2((base + (i < remainder ? 1 : 0)) / 100),
+    paid: 0,
+  }));
+}
+
 /** True when the splits add up to the total within one paisa. */
 export function splitsMatchTotal(splits: GroupSplitLike[], total: number): boolean {
   return Math.abs(splits.reduce((s, x) => s + x.amount, 0) - total) <= 0.01;

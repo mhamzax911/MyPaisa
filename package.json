@@ -1,7 +1,7 @@
 {
   "name": "mypaisa",
   "private": true,
-  "version": "4.3.1",
+  "version": "4.4.0",
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
@@ -28,7 +28,10 @@
     "verify:v42-ledger": "tsx scripts/verify-v42-ledger.ts",
     "verify:v42-audit": "tsx scripts/verify-v42-audit.ts",
     "verify:v43-crash": "tsx scripts/verify-v43-crash.ts",
-    "verify:v43-groups": "tsx scripts/verify-v43-groups.ts"
+    "verify:v43-groups": "tsx scripts/verify-v43-groups.ts",
+    "verify:v41-features": "tsx scripts/verify-v41-features.ts",
+    "verify:v41-restore": "tsx scripts/verify-v41-restore.ts",
+    "verify:v44-groups": "tsx scripts/verify-v44-groups.ts"
   },
   "dependencies": {
     "@capacitor/android": "^8.4.2",

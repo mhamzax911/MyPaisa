@@ -18,7 +18,7 @@
  *   cycle builds a separate group object with an empty ledger.
  */
 import type { BorrowLendGroup, GroupExpense, GroupPayment, GroupSettlement } from '../types';
-import { equalSplit, greedySettlement, groupMemberBalances, optimalSettlement, round2 } from './money';
+import { equalSplit, equalSplitFirstRemainder, greedySettlement, groupMemberBalances, optimalSettlement, round2 } from './money';
 import { expensePresentIds, isGroupArchived, normalizeGroup } from './groups';
 import { uid } from './id';
 
@@ -162,6 +162,82 @@ export function buildDailyRecord(input: DailyRecordInput): { ok: true; expense: 
     includeInHistory: input.includeInHistory ?? true,
   };
   return { ok: true, expense };
+}
+
+/* ------------------------------------------------------------------ */
+/*  v4.4 simple Groups-page builders (presentation-only seam: the     */
+/*  stored expense shape and the ledger are identical to v4.3)       */
+/* ------------------------------------------------------------------ */
+
+export interface EqualDivideRecordInput {
+  /** Members sharing the amount, in display order (remainder cents go to the first members — see equalSplitFirstRemainder). */
+  memberIds: readonly string[];
+  total: number;
+  date: string;
+  /** Optional short note; blank becomes "Equal divide". */
+  note?: string;
+  includeInHistory?: boolean;
+}
+
+/**
+ * One "Equal divide" record for the v4.4 Groups page: ONE amount split
+ * equally among the given members with the first-remainder rule, stored
+ * as a v4.3 daily record (mode 'daily', meal 'Other') so daily totals,
+ * statements and the ledger treat it exactly like any other daily
+ * record. Nobody pays at record time (paid is 0 on every split).
+ */
+export function buildEqualDivideRecord(input: EqualDivideRecordInput): { ok: true; expense: GroupExpense } | { ok: false; message: string } {
+  const members = [...new Set(input.memberIds.filter((id) => typeof id === 'string' && id.trim()))];
+  if (members.length === 0) return { ok: false, message: 'Tick at least one member to share with.' };
+  if (Number.isNaN(Date.parse(input.date))) return { ok: false, message: 'Pick a valid date.' };
+  const total = round2(input.total);
+  if (!Number.isFinite(total) || total <= 0) return { ok: false, message: 'Enter an amount greater than zero.' };
+  const splits = equalSplitFirstRemainder(total, members);
+  const expense: GroupExpense = {
+    id: uid('gex'),
+    date: new Date(input.date).toISOString(),
+    description: input.note?.trim() ? input.note.trim() : 'Equal divide',
+    payerPersonId: members[0],
+    totalAmount: total,
+    mode: 'daily',
+    splits,
+    meal: 'Other',
+    presentMemberIds: members,
+    walletAffected: false,
+    includeInHistory: input.includeInHistory ?? true,
+  };
+  return { ok: true, expense };
+}
+
+export interface CustomPersonRecordInput {
+  personId: string;
+  amount: number;
+  date: string;
+  /** Optional short note; blank becomes "Custom". */
+  note?: string;
+  includeInHistory?: boolean;
+}
+
+/**
+ * One "Custom" record for the v4.4 Groups page: exactly one person's
+ * amount, stored as a v4.3 daily record with that single member
+ * present — the same shape buildDailyRecord produces in custom mode,
+ * so totals and statements reconcile unchanged. Saving several in a
+ * row ("save and add another") is a UI loop over this builder; each
+ * record is independent and nobody pays at record time.
+ */
+export function buildCustomPersonRecord(input: CustomPersonRecordInput): { ok: true; expense: GroupExpense } | { ok: false; message: string } {
+  if (typeof input.personId !== 'string' || !input.personId.trim()) return { ok: false, message: 'Pick a person.' };
+  const built = buildDailyRecord({
+    presentIds: [input.personId],
+    mode: 'custom',
+    customAmounts: { [input.personId]: input.amount },
+    date: input.date,
+    meal: 'Other',
+    description: input.note?.trim() ? input.note.trim() : 'Custom',
+    includeInHistory: input.includeInHistory,
+  });
+  return built;
 }
 
 /* ------------------------------------------------------------------ */

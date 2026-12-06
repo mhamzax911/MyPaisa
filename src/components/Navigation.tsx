@@ -39,6 +39,7 @@ export const Navigation: React.FC = () => {
     setActiveTab,
     budgets,
     borrowLendPersons,
+    borrowLendGroups,
     userProfile,
     updateProfile,
     memories,
@@ -56,6 +57,7 @@ export const Navigation: React.FC = () => {
   // Active notifications count
   const warningBudgetsCount = budgets.filter((b) => b.spentAmount >= b.limitAmount * (b.alertThresholdPercent / 100)).length;
   const activeDebtsCount = borrowLendPersons.filter((p) => Math.abs(p.entries.reduce((sum, e) => sum + (e.signedDelta ?? 0), 0)) >= 0.005).length;
+  const activeGroupsCount = borrowLendGroups.filter((g) => g.status !== 'archived').length;
 
   const navItems: NavItem[] = [
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard, description: 'Overview & Net Worth' },
@@ -82,6 +84,13 @@ export const Navigation: React.FC = () => {
       icon: Users,
       badge: activeDebtsCount > 0 ? `${activeDebtsCount}` : undefined,
       description: 'Debts & Loans Tracker',
+    },
+    {
+      id: 'groups',
+      label: 'Groups',
+      icon: Users,
+      badge: activeGroupsCount > 0 ? `${activeGroupsCount}` : undefined,
+      description: 'Shared Spending Groups',
     },
     { id: 'memories', label: 'Memory Vault', icon: Trophy, badge: memories.length > 0 ? `${memories.length}` : undefined, description: 'Financial Milestone Notes' },
     { id: 'ai_assistant', label: 'AI Advisor', icon: Bot, badge: 'AI', description: 'Smart Money Advice' },

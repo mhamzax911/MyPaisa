@@ -59,7 +59,7 @@ function tx(partial: Partial<Transaction>): Transaction {
 
 function main(): void {
   console.log('v4.1 checks: version constant');
-  check('APP_VERSION is 4.3.0', (APP_VERSION as string) === '4.3.0', APP_VERSION);
+  check('APP_VERSION is 4.4.0', APP_VERSION === '4.4.0', APP_VERSION);
 
   console.log('v4.1 checks: equal split + rounding remainder');
   const split100 = equalSplit(100, ['a', 'b', 'c']);
