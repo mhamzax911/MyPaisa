@@ -1,0 +1,32 @@
+name: Verify APK signature (temporary)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/download-artifact@v4
+        with:
+          name: My Paisa-release
+          run-id: '47707731367'
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: apk-artifact
+      - name: Print signing certificate fingerprints
+        run: |
+          set -euo pipefail
+          find apk-artifact -type f | sort
+          APK=$(find apk-artifact -name '*.apk' | head -n 1)
+          test -n "$APK"
+          ls -lh "$APK"
+          sha256sum "$APK"
+          keytool -printcert -jarfile "$APK"
