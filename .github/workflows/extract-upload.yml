@@ -45,9 +45,6 @@ jobs:
           mkdir -p /tmp/preserved-workflows
           cp .github/workflows/build-apk.yml /tmp/preserved-workflows/build-apk.yml
           cp .github/workflows/publish-release.yml /tmp/preserved-workflows/publish-release.yml
-          sed -i 's/43100/44000/g; s/4\.3\.1/4.4.0/g; s/v4\.3\.1/v4.4.0/g' /tmp/preserved-workflows/build-apk.yml
-          grep -F 'versionCode 44000' /tmp/preserved-workflows/build-apk.yml
-          grep -F 'versionName "4.4.0"' /tmp/preserved-workflows/build-apk.yml
           git rm -r -- . || true
           cp -r "$SRC"/. .
           mkdir -p .github/workflows
