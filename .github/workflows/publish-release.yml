@@ -1,4 +1,4 @@
-name: Publish Release v4.4.0
+name: Publish Release v4.5.0
 on:
   workflow_dispatch:
 permissions:
@@ -11,37 +11,37 @@ jobs:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@v4
-      - name: Download release APK artifact from build run 47698394509
+      - name: Download release APK artifact from build run 47707731367
         uses: actions/download-artifact@v4
         with:
           name: My Paisa-release
-          run-id: 47698394509
+          run-id: 47707731367
           github-token: ${{ secrets.GITHUB_TOKEN }}
           path: artifact
       - name: List artifact and write release notes
         run: |
           ls -lhR artifact
           cat > notes.md <<'EOF'
-          MyPaisa v4.4.0
+          MyPaisa v4.5.0
 
-          - New separate simple Groups page (own tab; group list + New Group; Equal divide with live per-person share; Custom like single borrow/lend with save-and-add-another; payment/pending/share/new-month under More options)
-          - History blank-screen crash fix + group redesign from v4.3.0
-          - Stable private signing fix: this build is signed with one permanent private key, so future updates will install over this build without uninstalling. This is the LAST build that needs uninstall + restore.
+          - Overflow + professional layout polish (no behaviour changes; Groups layout polished, functionality unchanged).
+          - New Persons page: every person is listed; Edit/rename with a merge guard, preserving Delete; full per-person detail with when/where/how records, per-group breakdown, paid/pending/overpaid totals, and share/export.
+          - This build uses the SAME permanent signing key as v4.4.0, so it installs as a normal UPDATE over v4.4.0 with NO uninstall needed.
 
-          Version 4.4.0, versionCode 44000. Same appId: com.sihfz.mypaisa.
+          Version 4.5.0, versionCode 45000. Same appId: com.sihfz.mypaisa.
 
           Signed release APK: install by allowing unknown sources.
 
           Signing certificate SHA-1: AF:DC:92:87:8E:DE:60:03:42:D5:EC:F1:1C:A9:C8:7C:94:57:01:EA
           Signing certificate SHA-256: 72:A9:AA:E2:B4:93:57:4B:07:6A:42:F3:00:F9:AD:12:57:7F:32:95:53:BF:27:1C:62:03:A6:2D:95:01:BF:8A
-          The SHA-1 is needed to register a new Android OAuth client for Drive sync later.
+          The overflow fixes are structurally verified, not yet visually phone-tested.
 
-          SAFETY WARNING: Keep the My_Paisa_Backup.bin backup file on the phone and take a fresh backup export from inside the old app FIRST before installing this APK. This build uses a NEW signing key, so Android will refuse to update over the old install: uninstall the old app, install this APK, then restore in-app from the backup file. After this one reinstall, later updates will install directly over it.
+          IMPORTANT: Take a fresh backup export from inside the app FIRST before installing, as always. Keep the My_Paisa_Backup.bin backup file on the phone.
 
           Gboard/hardware-back/live-API behaviour is still not phone-tested.
           EOF
           cat notes.md
-      - name: Create Release v4.4.0
+      - name: Create Release v4.5.0
         run: |
           APK=$(find artifact -name '*.apk' | head -n 1)
           echo "APK=$APK"
@@ -50,4 +50,4 @@ jobs:
           cp "$APK" My.Paisa-release-apk.apk
           ls -lh My.Paisa-release-apk.apk
           sha256sum My.Paisa-release-apk.apk
-          gh release create v4.4.0 --title "MyPaisa v4.4.0" --target main --notes-file notes.md "My.Paisa-release-apk.apk"
+          gh release create v4.5.0 --title "MyPaisa v4.5.0" --target main --notes-file notes.md "My.Paisa-release-apk.apk"
