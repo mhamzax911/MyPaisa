@@ -1,0 +1,68 @@
+name: Extract uploaded zip
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  extract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Extract uploaded zip over the tree
+        run: |
+          set -euo pipefail
+          ls -la
+          test -f MyPaisa-v4.4.zip
+          mkdir -p /tmp/extracted
+          unzip -q MyPaisa-v4.4.zip -d /tmp/extracted
+          find /tmp/extracted -maxdepth 2 | head -n 100
+          rm -rf /tmp/extracted/.git
+          if [ -d /tmp/extracted/MyPaisa-v4.4 ]; then
+            SRC=/tmp/extracted/MyPaisa-v4.4
+          elif [ -d /tmp/extracted/MyPaisa-v4.4.0 ]; then
+            SRC=/tmp/extracted/MyPaisa-v4.4.0
+          elif [ -f /tmp/extracted/package.json ]; then
+            SRC=/tmp/extracted
+          else
+            SRC=$(find /tmp/extracted -mindepth 1 -maxdepth 1 -type d | head -n 1)
+          fi
+          echo "SRC=$SRC"
+          ls -la "$SRC"
+          test -f "$SRC/package.json"
+          grep -F '"version": "4.4.0"' "$SRC/package.json"
+          grep -F "4.4.0" "$SRC/src/lib/version.ts"
+          test -f "$SRC/src/components/GroupsView.tsx"
+          if [ -f "$SRC/.github/workflows/build-apk.yml" ]; then
+            grep -F "release-apk" "$SRC/.github/workflows/build-apk.yml" || echo "zip workflow lacks release-apk marker"
+          fi
+          git config user.name "mhamzax911"
+          git config user.email "mhamzax911@users.noreply.github.com"
+          mkdir -p /tmp/preserved-workflows
+          cp .github/workflows/build-apk.yml /tmp/preserved-workflows/build-apk.yml
+          cp .github/workflows/publish-release.yml /tmp/preserved-workflows/publish-release.yml
+          sed -i 's/43100/44000/g; s/4\.3\.1/4.4.0/g; s/v4\.3\.1/v4.4.0/g' /tmp/preserved-workflows/build-apk.yml
+          grep -F 'versionCode 44000' /tmp/preserved-workflows/build-apk.yml
+          grep -F 'versionName "4.4.0"' /tmp/preserved-workflows/build-apk.yml
+          git rm -r -- . || true
+          cp -r "$SRC"/. .
+          mkdir -p .github/workflows
+          rm -f .github/workflows/check-secret.yml .github/workflows/fix-typecheck.yml .github/workflows/build-apk-from-zip.yml .github/workflows/apply-zip-workflow.yml .github/workflows/extract-upload.yml
+          cp /tmp/preserved-workflows/build-apk.yml .github/workflows/build-apk.yml
+          cp /tmp/preserved-workflows/publish-release.yml .github/workflows/publish-release.yml
+          ls -la .github/workflows
+          test -f package.json
+          grep -F '"version": "4.4.0"' package.json
+          test -f src/components/GroupsView.tsx
+          test ! -f MyPaisa-v4.4.zip
+          test ! -f MyPaisa-v4.3.1.zip
+          test "$(ls .github/workflows/*.yml | wc -l)" = "2"
+          git status --short
+          git add -A
+          git status --short
+          git commit -m "MyPaisa v4.4.0"
+          git push origin main
